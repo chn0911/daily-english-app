@@ -37,6 +37,8 @@ final class StudyContent {
         final String number;
         final boolean prompt;
         final boolean note;
+        boolean bilingualSpeaker;
+        boolean speakerAliasSeen;
         final List<String> paragraphs = new ArrayList<>();
 
         Block(String heading, String number, boolean prompt, boolean note) {
@@ -53,6 +55,10 @@ final class StudyContent {
 
     private static final Pattern DAY_HEADER = Pattern.compile("(?i)^Day\\s*0*\\d+\\s.*(?:\\d{4}-\\d{2}-\\d{2}|MIN).*");
     private static final Pattern NUMBERED = Pattern.compile("^([0-9]{2})(?:[ ]*·[ ]*|[ ]+)(.+)$");
+    private static final Pattern KOREAN_SPEAKER = Pattern.compile("^([가-힣]+(?:[ ]+[가-힣]+)?)\\s+([A-Za-z].*)$");
+    private static final Pattern ENGLISH_SPEAKER = Pattern.compile("^([A-Z][a-z]+)\\s+(.+)$");
+    private static final Pattern SPEAKER_ALIAS = Pattern.compile(
+            "^(Agent|Customer|Guest|Neighbor|Parent|Receptionist|Resident|Staff|Teen|Traveler)\\b\\s*(.*)$");
     private static final Pattern NUMBERED_LIST = Pattern.compile("^[0-9]+[.)]\\s+.*");
     private static final Pattern SKIP_SCHEDULE = Pattern.compile("^\\d+\\s*분.*\\d+\\s*분.*");
     private static final Pattern QUESTION = Pattern.compile(
@@ -130,9 +136,11 @@ final class StudyContent {
             if (!first && numbered.matches()) {
                 String number = numbered.group(1);
                 boolean prompt = section.part == Part.PRACTICE;
-                block = new Block(prompt ? numbered.group(2) : "", number, prompt, false);
+                String text = numbered.group(2);
+                block = section.part == Part.LISTEN ? dialogue(number, text)
+                        : new Block(prompt ? text : "", number, prompt, false);
                 section.blocks.add(block);
-                if (!prompt) addParagraph(block, numbered.group(2));
+                if (!prompt && section.part != Part.LISTEN) addParagraph(block, text);
             } else if (first || note || question || SUBHEADING.matcher(line).matches()) {
                 if (section.part == Part.EXTRA && first) {
                     block = new Block("", "", false, false);
@@ -142,10 +150,54 @@ final class StudyContent {
                 }
                 section.blocks.add(block);
             } else if (block != null) {
-                addParagraph(block, line);
+                if (section.part == Part.LISTEN && !block.number.isEmpty()) appendDialogue(block, line);
+                else addParagraph(block, line);
             }
             first = false;
         }
+    }
+
+    private static Block dialogue(String number, String text) {
+        Matcher korean = KOREAN_SPEAKER.matcher(text);
+        Matcher english = ENGLISH_SPEAKER.matcher(text);
+        boolean bilingual = korean.matches();
+        Matcher speaker = bilingual ? korean : english;
+        boolean split = bilingual || english.matches();
+        Block block = new Block(split ? speaker.group(1) : "", number, false, false);
+        block.bilingualSpeaker = bilingual;
+        block.paragraphs.add(split ? speaker.group(2) : text);
+        return block;
+    }
+
+    private static void appendDialogue(Block block, String line) {
+        if (block.bilingualSpeaker && !block.speakerAliasSeen) {
+            Matcher alias = SPEAKER_ALIAS.matcher(line);
+            if (alias.matches()) {
+                line = alias.group(2);
+                block.speakerAliasSeen = true;
+            } else {
+                Matcher possibleAlias = ENGLISH_SPEAKER.matcher(line);
+                if (possibleAlias.matches() && HANGUL.matcher(possibleAlias.group(2)).find()) {
+                    line = possibleAlias.group(2);
+                    block.speakerAliasSeen = true;
+                }
+            }
+        }
+        if (line.isEmpty()) return;
+        int last = block.paragraphs.size() - 1;
+        String previous = block.paragraphs.get(last);
+        boolean korean = HANGUL.matcher(line).find();
+        if (korean != HANGUL.matcher(previous).find()) {
+            block.paragraphs.add(line);
+        } else {
+            block.paragraphs.set(last, joinWrapped(previous, line));
+        }
+    }
+
+    private static String joinWrapped(String previous, String line) {
+        String separator = HANGUL_END.matcher(previous).matches()
+                && HANGUL_SUFFIX.matcher(line).matches() ? "" : " ";
+        return previous + separator + line;
     }
 
     private static void addParagraph(Block block, String line) {
@@ -162,9 +214,7 @@ final class StudyContent {
                 || korean != previousKorean || previous.matches(".*[.!?]([”’\\\")\\]]| □)*$")) {
             paragraphs.add(line);
         } else {
-            String separator = HANGUL_END.matcher(previous).matches()
-                    && HANGUL_SUFFIX.matcher(line).matches() ? "" : " ";
-            paragraphs.set(oldIndex, previous + separator + line);
+            paragraphs.set(oldIndex, joinWrapped(previous, line));
         }
     }
 }

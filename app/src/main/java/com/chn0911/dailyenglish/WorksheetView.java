@@ -88,17 +88,19 @@ final class WorksheetView extends ScrollView {
             Ui.pad(card, 1, 5, 1, 5);
         }
         article.addView(card);
+        boolean dialogue = keyed && section.part == StudyContent.Part.LISTEN && !block.number.isEmpty();
         if (!block.number.isEmpty()) {
-            card.addView(Ui.text(context, block.number, 13, Ui.BLUE, true));
+            String labelWithNumber = dialogue && !label.isEmpty() ? block.number + "  ·  " + label : block.number;
+            card.addView(Ui.text(context, labelWithNumber, 13, Ui.BLUE, true));
             Ui.gap(card, 4);
         }
-        if (!label.isEmpty()) {
+        if (!label.isEmpty() && !dialogue) {
             card.addView(Ui.text(context, label, 19, Ui.INK, true));
             if (!block.paragraphs.isEmpty()) Ui.gap(card, 6);
         }
         for (int i = 0; i < block.paragraphs.size(); i++) {
             String paragraph = block.paragraphs.get(i);
-            boolean lead = keyed && label.isEmpty() && i == 0;
+            boolean lead = keyed && (label.isEmpty() || dialogue) && i == 0;
             TextView line = Ui.text(context, paragraph, lead ? 20 : 18, lead ? Ui.INK : Ui.MUTED, lead);
             line.setLineSpacing(Ui.dp(this, 4), 1f);
             card.addView(line);
