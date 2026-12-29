@@ -1,480 +1,186 @@
 package com.chn0911.dailyenglish;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.RectF;
-import android.graphics.pdf.PdfRenderer;
-import android.os.ParcelFileDescriptor;
-import android.util.AtomicFile;
-import android.view.MotionEvent;
-import android.view.ScaleGestureDetector;
+import android.content.SharedPreferences;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.Gravity;
 import android.view.View;
-
-import org.json.JSONArray;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
 import java.io.File;
-import java.io.FileNotFoundException;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.Locale;
 
-@android.annotation.SuppressLint("ViewConstructor") // Created with a lesson and listener by MainActivity.
-final class WorksheetView extends View {
-    private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
-    private static final int INK = Color.rgb(25, 72, 178);
+@SuppressLint("ViewConstructor") // Created with the current lesson, local progress and action handlers.
+final class WorksheetView extends ScrollView {
+    private final LinearLayout article;
+    private final Lesson lesson;
+    private final SharedPreferences progress;
+    private final Runnable saveError;
 
-    interface Listener {
-        void pageChanged(int page, int total, boolean loading);
-        void inkChanged(boolean canUndo);
-        void failed(String message);
-    }
-
-    enum Tool { PEN, FINGER, ERASER }
-
-    private static final class Point {
-        final float x;
-        final float y;
-        final float pressure;
-
-        Point(float x, float y, float pressure) {
-            this.x = x;
-            this.y = y;
-            this.pressure = pressure;
-        }
-    }
-
-    private static final class Page {
-        final Bitmap image;
-        final int total;
-        final List<List<Point>> ink;
-
-        Page(Bitmap image, int total, List<List<Point>> ink) {
-            this.image = image;
-            this.total = total;
-            this.ink = ink;
-        }
-    }
-
-    private final Listener listener;
-    private final ScaleGestureDetector scaleDetector;
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private final RectF pageRect = new RectF();
-    private final ArrayDeque<List<List<Point>>> undo = new ArrayDeque<>();
-    private final File inkDirectory;
-    private File pdf;
-    private PdfRenderer renderer;
-    private Bitmap bitmap;
-    private List<List<Point>> strokes = new ArrayList<>();
-    private List<Point> activeStroke;
-    private List<List<Point>> beforeErase;
-    private int pointer = -1;
-    private boolean stylus;
-    private boolean erasing;
-    private boolean blockedFinger;
-    private float previousX;
-    private float previousY;
-    private float zoom = 1f;
-    private float offsetX;
-    private float offsetY;
-    private int page;
-    private int total;
-    private int generation;
-    private boolean loading;
-    private Tool tool = Tool.PEN;
-
-    WorksheetView(Context context, Lesson lesson, Listener listener) {
+    WorksheetView(Context context, Lesson lesson, SharedPreferences progress, Runnable saveError) {
         super(context);
-        this.listener = listener;
-        inkDirectory = new File(context.getFilesDir(), "ink/" + lesson.id);
-        setBackgroundColor(Ui.CANVAS);
-        setContentDescription("영어 학습지. 손가락으로 이동하거나 확대하고 펜으로 필기합니다.");
-        scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            @Override public boolean onScale(ScaleGestureDetector detector) {
-                zoomAt(detector.getScaleFactor(), detector.getFocusX(), detector.getFocusY());
-                return true;
-            }
-        });
-        scaleDetector.setQuickScaleEnabled(false);
-        scaleDetector.setStylusScaleEnabled(false);
-    }
-
-    void open(File file, int startPage) {
-        pdf = file;
-        load(startPage);
-    }
-
-    int page() {
-        return page;
-    }
-
-    void go(int direction) {
-        if (!loading && page + direction >= 0 && page + direction < total) load(page + direction);
-    }
-
-    void setTool(Tool tool) {
-        this.tool = tool;
-    }
-
-    void zoomBy(float factor) {
-        zoomAt(factor, getWidth() / 2f, getHeight() / 2f);
-    }
-
-    void undo() {
-        if (loading || undo.isEmpty()) return;
-        strokes = undo.pop();
-        save();
-        invalidate();
-    }
-
-    void close() {
-        finishInk(true);
-        generation++;
-        bitmap = null;
-        WORK.execute(this::closeRenderer);
-    }
-
-    private void load(int requested) {
-        if (pdf == null) return;
-        finishInk(true);
-        loading = true;
-        listener.pageChanged(requested, total, true);
-        int request = ++generation;
-        File file = pdf;
-        WORK.execute(() -> {
-            try {
-                Page result = render(file, requested);
-                post(() -> {
-                    if (generation != request) {
-                        result.image.recycle();
-                        return;
-                    }
-                    page = Math.min(requested, result.total - 1);
-                    total = result.total;
-                    bitmap = result.image;
-                    strokes = result.ink;
-                    undo.clear();
-                    zoom = 1f;
-                    offsetX = 0;
-                    offsetY = 0;
-                    loading = false;
-                    layoutPage();
-                    invalidate();
-                    listener.pageChanged(page, total, false);
-                    listener.inkChanged(false);
-                });
-            } catch (Exception invalid) {
-                closeRenderer();
-                post(() -> {
-                    if (generation != request) return;
-                    loading = false;
-                    listener.pageChanged(page, total, false);
-                    listener.failed("학습지를 열 수 없습니다. 다시 시도해 주세요.");
-                });
-            }
-        });
-    }
-
-    private Page render(File file, int requested) throws Exception {
-        if (renderer == null) {
-            ParcelFileDescriptor descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
-            try {
-                renderer = new PdfRenderer(descriptor);
-            } catch (Exception failure) {
-                descriptor.close();
-                throw failure;
-            }
-        }
-        int count = renderer.getPageCount();
-        int index = Math.min(requested, count - 1);
-        try (PdfRenderer.Page source = renderer.openPage(index)) {
-            float scale = 2300f / Math.max(source.getWidth(), source.getHeight());
-            int width = Math.max(1, Math.round(source.getWidth() * scale));
-            int height = Math.max(1, Math.round(source.getHeight() * scale));
-            Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-            image.eraseColor(Color.WHITE);
-            source.render(image, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-            return new Page(image, count, readInk(index));
-        }
-    }
-
-    private void closeRenderer() {
-        if (renderer == null) return;
-        renderer.close();
-        renderer = null;
-    }
-
-    private void layoutPage() {
-        if (bitmap == null) return;
-        float gutter = Ui.dp(this, 10);
-        float availableWidth = Math.max(1f, getWidth() - gutter * 2);
-        float width = Math.min(availableWidth, Ui.dp(this, 850)) * zoom;
-        float height = width * bitmap.getHeight() / bitmap.getWidth();
-        float horizontalRange = Math.max(0, (width - availableWidth) / 2);
-        offsetX = clamp(offsetX, -horizontalRange, horizontalRange);
-        float verticalRoom = getHeight() - height - gutter * 2;
-        offsetY = clamp(offsetY, Math.min(0, verticalRoom), 0);
-        float left = (getWidth() - width) / 2 + offsetX;
-        float top = gutter + Math.max(0, verticalRoom / 2) + offsetY;
-        pageRect.set(left, top, left + width, top + height);
-    }
-
-    private void zoomAt(float factor, float focusX, float focusY) {
-        if (bitmap == null || loading || pageRect.isEmpty()) return;
-        float targetX = (focusX - pageRect.left) / pageRect.width();
-        float targetY = (focusY - pageRect.top) / pageRect.height();
-        zoom = clamp(zoom * factor, 1, 5);
-        layoutPage();
-        offsetX += focusX - (pageRect.left + pageRect.width() * targetX);
-        offsetY += focusY - (pageRect.top + pageRect.height() * targetY);
-        layoutPage();
-        invalidate();
+        this.lesson = lesson;
+        this.progress = progress;
+        this.saveError = saveError;
+        setFillViewport(true);
+        setClipToPadding(false);
+        setBackgroundColor(Ui.PAPER);
+        FrameLayout column = new FrameLayout(context);
+        addView(column, new ScrollView.LayoutParams(-1, -2));
+        article = Ui.column(context);
+        column.addView(article, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
     }
 
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
-        layoutPage();
+        super.onSizeChanged(width, height, oldWidth, oldHeight);
+        if (width == oldWidth) return;
+        int gutter = Ui.dp(this, width >= Ui.dp(this, 600) ? 25 : 16);
+        FrameLayout.LayoutParams layout = (FrameLayout.LayoutParams) article.getLayoutParams();
+        layout.width = Math.max(1, Math.min(width - gutter * 2, Ui.dp(this, 880)));
+        article.setLayoutParams(layout);
     }
 
-    @Override protected void onDraw(Canvas canvas) {
-        super.onDraw(canvas);
-        if (bitmap == null) return;
-        paint.setColor(Color.WHITE);
-        canvas.drawBitmap(bitmap, null, pageRect, paint);
-        canvas.save();
-        canvas.clipRect(pageRect);
-        paint.setColor(INK);
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        for (List<Point> stroke : strokes) drawStroke(canvas, stroke);
-        if (activeStroke != null) drawStroke(canvas, activeStroke);
-        canvas.restore();
+    void show(StudyContent.Section section, int index, int total, int restoreScroll) {
+        article.removeAllViews();
+        Ui.pad(article, 0, 17, 0, 22);
+        TextView step = Ui.text(getContext(), String.format(Locale.ROOT, "%02d / %02d", index + 1, total),
+                13, Ui.BLUE, true);
+        article.addView(step);
+        Ui.gap(article, 4);
+        TextView title = Ui.heading(getContext(), section.part.label, 29, Ui.INK);
+        if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+        article.addView(title);
+        Ui.gap(article, 12);
+
+        for (StudyContent.Block block : section.blocks) {
+            showBlock(section, block);
+        }
+        addInkExpander(article, section.part.name() + "/notes", "학습 메모");
+        post(() -> scrollTo(0, restoreScroll));
     }
 
-    private void drawStroke(Canvas canvas, List<Point> stroke) {
-        Point previous = stroke.get(0);
-        if (stroke.size() == 1) {
-            canvas.drawCircle(x(previous), y(previous), width(previous) / 2, paint);
+    private void showBlock(StudyContent.Section section, StudyContent.Block block) {
+        Context context = getContext();
+        if (block.note && block.paragraphs.isEmpty()) return;
+        String label = block.heading;
+        if (block.paragraphs.isEmpty() && !label.isEmpty() && !block.prompt) {
+            Ui.gap(article, 5);
+            TextView subheading = Ui.text(context, label, 18, Ui.INK, true);
+            if (android.os.Build.VERSION.SDK_INT >= 28) subheading.setAccessibilityHeading(true);
+            article.addView(subheading);
+            Ui.gap(article, 10);
             return;
         }
-        for (int i = 1; i < stroke.size(); i++) {
-            Point p = stroke.get(i);
-            paint.setStrokeWidth((width(previous) + width(p)) / 2);
-            canvas.drawLine(x(previous), y(previous), x(p), y(p), paint);
-            previous = p;
+
+        LinearLayout card = Ui.column(context);
+        boolean keyed = !block.number.isEmpty() || block.prompt;
+        if (keyed) {
+            card.setBackground(Ui.rounded(context, Ui.WHITE, 15, Ui.OUTLINE));
+            Ui.pad(card, 16, 12, 16, 13);
+        } else {
+            Ui.pad(card, 1, 5, 1, 5);
         }
+        article.addView(card);
+        if (!block.number.isEmpty()) {
+            card.addView(Ui.text(context, block.number, 13, Ui.BLUE, true));
+            Ui.gap(card, 4);
+        }
+        if (!label.isEmpty()) {
+            card.addView(Ui.text(context, label, 19, Ui.INK, true));
+            if (!block.paragraphs.isEmpty()) Ui.gap(card, 6);
+        }
+        for (int i = 0; i < block.paragraphs.size(); i++) {
+            String paragraph = block.paragraphs.get(i);
+            boolean lead = keyed && label.isEmpty() && i == 0;
+            TextView line = Ui.text(context, paragraph, lead ? 20 : 18, lead ? Ui.INK : Ui.MUTED, lead);
+            line.setLineSpacing(Ui.dp(this, 4), 1f);
+            card.addView(line);
+            if (i + 1 < block.paragraphs.size()) Ui.gap(card, 7);
+        }
+        if (block.prompt) {
+            String key = section.part.name() + "/" + block.answerKey();
+            addAnswer(card, key);
+            addInkExpander(card, key, "S펜 필기");
+        }
+        Ui.gap(article, 10);
     }
 
-    @Override public boolean onTouchEvent(MotionEvent event) {
-        if (bitmap == null || loading) return true;
-        int action = event.getActionMasked();
-        int index = event.getActionIndex();
-        int id = event.getPointerId(index);
-        int type = event.getToolType(index);
-        boolean pen = type == MotionEvent.TOOL_TYPE_STYLUS || type == MotionEvent.TOOL_TYPE_ERASER;
-        if (action == MotionEvent.ACTION_DOWN) {
-            blockedFinger = false;
-            pointer = -1;
-        }
-        if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) && pen) {
-            finishInk(false);
-            beginInk(event, index, true, type == MotionEvent.TOOL_TYPE_ERASER
-                    || (event.getButtonState() & MotionEvent.BUTTON_STYLUS_PRIMARY) != 0);
-            return true;
-        }
-        if (stylus) {
-            if (action == MotionEvent.ACTION_MOVE) {
-                int active = event.findPointerIndex(pointer);
-                if (active >= 0) addHistory(event, active);
-            } else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && id == pointer) {
-                addHistory(event, index);
-                finishInk(shouldCommit(event));
-                blockedFinger = true;
-            } else if (action == MotionEvent.ACTION_CANCEL) {
-                finishInk(false);
-            }
-            return true;
-        }
-
-        scaleDetector.onTouchEvent(event);
-        switch (action) {
-            case MotionEvent.ACTION_DOWN: {
-                previousX = event.getX();
-                previousY = event.getY();
-                if (tool != Tool.PEN) beginInk(event, index, false, false);
-                return true;
-            }
-            case MotionEvent.ACTION_POINTER_DOWN: {
-                finishInk(false);
-                blockedFinger = true;
-                return true;
-            }
-            case MotionEvent.ACTION_MOVE: {
-                if (event.getPointerCount() != 1 || scaleDetector.isInProgress()) return true;
-                if (pointer != -1) {
-                    addHistory(event, 0);
-                } else if (!blockedFinger) {
-                    offsetX += event.getX() - previousX;
-                    offsetY += event.getY() - previousY;
-                    layoutPage();
-                    invalidate();
-                }
-                previousX = event.getX();
-                previousY = event.getY();
-                return true;
-            }
-            case MotionEvent.ACTION_POINTER_UP: {
-                int remaining = index == 0 ? 1 : 0;
-                previousX = event.getX(remaining);
-                previousY = event.getY(remaining);
-                blockedFinger = tool != Tool.PEN;
-                return true;
-            }
-            case MotionEvent.ACTION_UP: {
-                if (pointer != -1) addHistory(event, index);
-                finishInk(shouldCommit(event));
-                performClick();
-                return true;
-            }
-            case MotionEvent.ACTION_CANCEL: {
-                finishInk(false);
-                return true;
-            }
-            default: return true;
-        }
-    }
-
-    @Override public boolean performClick() {
-        super.performClick();
-        return true;
-    }
-
-    private static boolean shouldCommit(MotionEvent event) {
-        return android.os.Build.VERSION.SDK_INT < 33 || (event.getFlags() & MotionEvent.FLAG_CANCELED) == 0;
-    }
-
-    private void beginInk(MotionEvent event, int index, boolean pen, boolean hardwareEraser) {
-        pointer = event.getPointerId(index);
-        stylus = pen;
-        erasing = hardwareEraser || tool == Tool.ERASER;
-        if (erasing) beforeErase = new ArrayList<>(strokes);
-        else activeStroke = new ArrayList<>();
-        point(event.getX(index), event.getY(index), event.getPressure(index));
-    }
-
-    private void addHistory(MotionEvent event, int index) {
-        for (int i = 0; i < event.getHistorySize(); i++) {
-            point(event.getHistoricalX(index, i), event.getHistoricalY(index, i),
-                    event.getHistoricalPressure(index, i));
-        }
-        point(event.getX(index), event.getY(index), event.getPressure(index));
-    }
-
-    private void point(float x, float y, float pressure) {
-        if (!pageRect.contains(x, y)) return;
-        if (erasing) {
-            float radius = Ui.dp(this, 15);
-            strokes.removeIf(stroke -> hits(stroke, x, y, radius));
-        } else if (activeStroke != null) {
-            activeStroke.add(new Point((x - pageRect.left) / pageRect.width(),
-                    (y - pageRect.top) / pageRect.height(), stylus ? clamp(pressure, 0.15f, 1f) : 0.6f));
-        }
-        invalidate();
-    }
-
-    private boolean hits(List<Point> stroke, float x, float y, float radius) {
-        Point previous = stroke.get(0);
-        for (Point p : stroke) {
-            float dx = x(p) - x(previous);
-            float dy = y(p) - y(previous);
-            float lengthSquared = dx * dx + dy * dy;
-            float t = lengthSquared == 0 ? 0 : clamp(
-                    ((x - x(previous)) * dx + (y - y(previous)) * dy) / lengthSquared, 0, 1);
-            float ex = x - (x(previous) + t * dx);
-            float ey = y - (y(previous) + t * dy);
-            if (ex * ex + ey * ey <= radius * radius) return true;
-            previous = p;
-        }
-        return false;
-    }
-
-    private void finishInk(boolean commit) {
-        if (beforeErase != null) {
-            if (!commit) strokes = beforeErase;
-            else if (!beforeErase.equals(strokes)) {
-                remember(beforeErase);
-                save();
-            }
-        }
-        if (commit && activeStroke != null && !activeStroke.isEmpty()) {
-            remember(new ArrayList<>(strokes));
-            strokes.add(activeStroke);
-            save();
-        }
-        activeStroke = null;
-        beforeErase = null;
-        pointer = -1;
-        stylus = false;
-        erasing = false;
-        invalidate();
-    }
-
-    private void remember(List<List<Point>> snapshot) {
-        undo.push(snapshot);
-        if (undo.size() > 40) undo.removeLast();
-    }
-
-    private AtomicFile inkFile(int index) {
-        return new AtomicFile(new File(inkDirectory, index + ".json"));
-    }
-
-    private List<List<Point>> readInk(int index) throws Exception {
-        List<List<Point>> ink = new ArrayList<>();
-        byte[] saved;
-        try {
-            saved = inkFile(index).readFully();
-        } catch (FileNotFoundException missing) {
-            return ink;
-        }
-        JSONArray data = new JSONArray(new String(saved, StandardCharsets.UTF_8));
-        for (int i = 0; i < data.length(); i++) {
-            JSONArray points = data.getJSONArray(i);
-            List<Point> stroke = new ArrayList<>();
-            for (int j = 0; j + 2 < points.length(); j += 3) {
-                stroke.add(new Point((float) points.getDouble(j), (float) points.getDouble(j + 1),
-                        (float) points.getDouble(j + 2)));
-            }
-            if (!stroke.isEmpty()) ink.add(stroke);
-        }
-        return ink;
-    }
-
-    private void save() {
-        List<List<Point>> snapshot = new ArrayList<>(strokes);
-        int index = page;
-        listener.inkChanged(!undo.isEmpty());
-        WORK.execute(() -> {
-            try {
-                if (!inkDirectory.isDirectory() && !inkDirectory.mkdirs()) throw new IOException();
-                JSONArray data = new JSONArray();
-                for (List<Point> stroke : snapshot) {
-                    JSONArray points = new JSONArray();
-                    for (Point p : stroke) points.put(p.x).put(p.y).put(p.pressure);
-                    data.put(points);
-                }
-                GitHubRepository.write(inkFile(index), data.toString().getBytes(StandardCharsets.UTF_8));
-            } catch (Exception error) {
-                post(() -> listener.failed("필기를 저장할 수 없습니다. 기기 저장 공간을 확인해 주세요."));
+    private void addAnswer(LinearLayout card, String key) {
+        String preference = "answer/" + lesson.dayKey() + "/" + key;
+        Ui.gap(card, 9);
+        EditText answer = new EditText(getContext());
+        answer.setGravity(Gravity.TOP | Gravity.START);
+        answer.setTextSize(18);
+        answer.setTextColor(Ui.INK);
+        answer.setHintTextColor(Ui.MUTED);
+        answer.setHint("영어로 답안 쓰기");
+        answer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        answer.setMinLines(2);
+        answer.setBackground(Ui.rounded(getContext(), Ui.PAPER, 10, Ui.OUTLINE));
+        Ui.pad(answer, 12, 10, 12, 10);
+        answer.setText(progress.getString(preference, ""));
+        answer.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable text) {
+                progress.edit().putString(preference, text.toString()).apply();
             }
         });
+        card.addView(answer);
     }
 
-    private float x(Point point) { return pageRect.left + point.x * pageRect.width(); }
-    private float y(Point point) { return pageRect.top + point.y * pageRect.height(); }
-    private float width(Point point) { return pageRect.width() * (0.0014f + 0.0024f * point.pressure); }
-    private static float clamp(float value, float min, float max) { return Math.max(min, Math.min(max, value)); }
+    private void addInkExpander(LinearLayout card, String key, String label) {
+        Context context = getContext();
+        String filename = key.replaceAll("[^\\p{L}\\p{N}_-]+", "_") + ".json";
+        File path = new File(context.getFilesDir(), "study-ink/" + lesson.number + "/" + filename);
+        LinearLayout drawing = Ui.column(context);
+        drawing.setVisibility(View.GONE);
+        TextView toggle = Ui.button(context, label, Ui.WASH, Ui.BLUE, () -> {
+            boolean open = drawing.getVisibility() != View.VISIBLE;
+            if (open && drawing.getChildCount() == 0) addPad(drawing, path);
+            drawing.setVisibility(open ? View.VISIBLE : View.GONE);
+        });
+        card.addView(toggle);
+        card.addView(drawing);
+    }
+
+    private void addPad(LinearLayout drawing, File path) {
+        Context context = getContext();
+        InkPad pad = new InkPad(context, path, false, saveError);
+        LinearLayout tools = Ui.row(context);
+        View[] modes = new View[3];
+        modes[0] = Ui.icon(context, "pen", "S펜으로 쓰기", Ui.WASH, Ui.BLUE, () -> {
+            pad.stylusOnly();
+            selectTool(modes, 0);
+        });
+        modes[1] = Ui.icon(context, "finger", "손가락으로 쓰기", Ui.PAPER, Ui.BLUE, () -> {
+            pad.fingerInk();
+            selectTool(modes, 1);
+        });
+        modes[2] = Ui.icon(context, "erase", "획 지우기", Ui.PAPER, Ui.BLUE, () -> {
+            pad.eraseInk();
+            selectTool(modes, 2);
+        });
+        for (View mode : modes) tools.addView(mode);
+        selectTool(modes, 0);
+        tools.addView(Ui.icon(context, "undo", "필기 실행 취소", Ui.PAPER, Ui.BLUE, pad::undo));
+        drawing.addView(tools);
+        drawing.addView(pad, new LinearLayout.LayoutParams(-1, Ui.dp(this, 208)));
+    }
+
+    private void selectTool(View[] modes, int selected) {
+        for (int index = 0; index < modes.length; index++) {
+            View mode = modes[index];
+            mode.setSelected(index == selected);
+            mode.setBackground(Ui.touch(getContext(), index == selected ? Ui.WASH : Ui.PAPER, 12, 0));
+        }
+    }
 }

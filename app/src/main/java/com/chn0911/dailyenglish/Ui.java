@@ -161,8 +161,14 @@ final class Ui {
                     break;
                 }
                 case "refresh": {
-                    canvas.drawArc(4, 4, 20, 20, -62, 309, false, paint);
-                    line(canvas, 20, 4, 20, 11, 14, 11);
+                    path.rewind();
+                    path.moveTo(19.7f, 14.5f);
+                    path.cubicTo(18.7f, 18, 15.7f, 20, 12, 20);
+                    path.cubicTo(7.6f, 20, 4, 16.4f, 4, 12);
+                    path.cubicTo(4, 7.6f, 7.6f, 4, 12, 4);
+                    path.cubicTo(15, 4, 18, 5.7f, 20, 9);
+                    canvas.drawPath(path, paint);
+                    line(canvas, 20, 3, 20, 9, 14, 9);
                     break;
                 }
                 case "settings": {

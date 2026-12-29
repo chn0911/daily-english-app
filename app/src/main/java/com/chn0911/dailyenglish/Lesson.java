@@ -12,6 +12,7 @@ import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -43,15 +44,23 @@ final class Lesson {
 
     final String id;
     final LocalDate date;
-    final String number;
+    final int number;
     final String title;
     private final Map<Kind, Asset> assets = new EnumMap<>(Kind.class);
 
-    private Lesson(String id, LocalDate date, String number, String title) {
+    private Lesson(String id, LocalDate date, int number, String title) {
         this.id = id;
         this.date = date;
         this.number = number;
         this.title = title;
+    }
+
+    String dayKey() {
+        return "day/" + number;
+    }
+
+    String label() {
+        return "Day " + number;
     }
 
     Asset asset(Kind kind) {
@@ -68,12 +77,14 @@ final class Lesson {
             Matcher match = PATH.matcher(path);
             if (!match.matches()) continue;
             LocalDate date;
+            int number;
             try {
                 date = LocalDate.parse(match.group(4));
-            } catch (DateTimeParseException ignored) {
+                number = Integer.parseInt(match.group(6));
+            } catch (DateTimeParseException | NumberFormatException ignored) {
                 continue;
             }
-            if (!match.group(4).startsWith(match.group(2) + "-" + match.group(3) + "-")) continue;
+            if (number <= 0 || !match.group(4).startsWith(match.group(2) + "-" + match.group(3) + "-")) continue;
             String stem = "Day" + match.group(6) + "_" + date;
             String sha = entry.getString("sha");
             long size = entry.optLong("size", -1);
@@ -81,20 +92,20 @@ final class Lesson {
             for (Kind kind : Kind.values()) {
                 if (!(stem + kind.suffix).equals(match.group(8))) continue;
                 String id = match.group(4) + "-Day" + match.group(6);
-                Lesson lesson = found.computeIfAbsent(id, key -> new Lesson(key, date,
-                        match.group(6), displayTitle(match.group(7))));
+                Lesson lesson = found.computeIfAbsent(match.group(1), key ->
+                        new Lesson(id, date, number, displayTitle(match.group(7))));
                 lesson.assets.put(kind, new Asset(sha, size));
             }
         }
-        List<Lesson> lessons = new ArrayList<>(found.values());
-        lessons.removeIf(lesson -> lesson.asset(Kind.PDF) == null);
-        lessons.sort((a, b) -> {
-            int byDate = b.date.compareTo(a.date);
-            if (byDate != 0) return byDate;
-            int byDigits = Integer.compare(a.number.length(), b.number.length());
-            return byDigits != 0 ? byDigits : a.number.compareTo(b.number);
-        });
-        return Collections.unmodifiableList(lessons);
+        Map<Integer, Lesson> ordered = new TreeMap<>();
+        for (Lesson candidate : found.values()) {
+            if (candidate.asset(Kind.PDF) == null) continue;
+            Lesson existing = ordered.get(candidate.number);
+            if (existing == null || candidate.date.isAfter(existing.date)) {
+                ordered.put(candidate.number, candidate);
+            }
+        }
+        return Collections.unmodifiableList(new ArrayList<>(ordered.values()));
     }
 
     private static String displayTitle(String folderTitle) {

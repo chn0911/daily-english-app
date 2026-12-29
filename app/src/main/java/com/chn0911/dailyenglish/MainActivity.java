@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -17,6 +18,8 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -31,54 +34,42 @@ import android.window.OnBackInvokedDispatcher;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.time.Instant;
-import java.time.LocalDate;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Consumer;
 
 public final class MainActivity extends Activity {
-    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
-    private static final DateTimeFormatter FULL_DATE =
-            DateTimeFormatter.ofPattern("yyyy년 M월 d일 EEEE", Locale.KOREAN);
-    private static final DateTimeFormatter SHORT_DATE =
-            DateTimeFormatter.ofPattern("M월 d일 EEEE", Locale.KOREAN);
-    private static final DateTimeFormatter TIME =
-            DateTimeFormatter.ofPattern("M/d HH:mm", Locale.KOREAN).withZone(SEOUL);
-
     private final Handler main = new Handler(Looper.getMainLooper());
     private GitHubRepository repository;
     private SharedPreferences progress;
     private GitHubRepository.Catalog catalog = new GitHubRepository.Catalog(Collections.emptyList(), "", 0);
-    private LocalDate selectedDate;
     private boolean archive;
     private boolean connected;
     private boolean syncing;
+    private boolean manualSync;
+    private boolean lastManualSync;
+    private int syncGeneration;
     private boolean destroyed;
     private String syncProblem;
-    private String restoreLesson;
-    private int restorePage;
+    private int restoreDay;
+    private String pendingPart;
+    private int pendingScroll;
     private int homeScroll;
     private ScrollView homeView;
 
     private Lesson lesson;
     private WorksheetView worksheet;
-    private WorksheetView.Tool tool = WorksheetView.Tool.PEN;
-    private int page;
-    private int total;
-    private boolean pageLoading;
-    private String pageError;
-    private boolean undoable;
+    private StudyContent content;
+    private int step;
+    private boolean lessonLoading;
+    private String lessonError;
     private final Set<String> offlineOperations = new HashSet<>();
     private boolean saved;
     private boolean scriptLoading;
@@ -92,11 +83,7 @@ public final class MainActivity extends Activity {
 
     private TextView pages;
     private View previous;
-    private View next;
-    private View pen;
-    private View finger;
-    private View eraser;
-    private View undo;
+    private TextView next;
     private View sheetStatus;
     private TextView dialogue;
     private TextView shadow;
@@ -124,6 +111,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(android.os.Build.VERSION.SDK_INT >= 27 ? Color.TRANSPARENT : Ui.DEEP);
         if (android.os.Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
@@ -135,11 +123,10 @@ public final class MainActivity extends Activity {
         progress = getSharedPreferences("progress", MODE_PRIVATE);
         audio = new StudyAudio(this, this::updateAudio);
         if (state != null) {
-            String date = state.getString("date");
-            if (date != null) selectedDate = LocalDate.parse(date);
             archive = state.getBoolean("archive");
-            restoreLesson = state.getString("lesson");
-            restorePage = state.getInt("page");
+            restoreDay = state.getInt("day");
+            pendingPart = state.getString("part");
+            pendingScroll = state.getInt("scroll");
             homeScroll = state.getInt("homeScroll");
         }
         CatalogSync.schedule(this);
@@ -159,25 +146,25 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(ticker);
         main.removeCallbacks(autoSync);
         audio.pause();
+        saveReadingPosition();
     }
 
     @Override protected void onDestroy() {
         destroyed = true;
         unregisterBack();
         main.removeCallbacksAndMessages(null);
-        if (worksheet != null) worksheet.close();
         audio.release();
         super.onDestroy();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        if (selectedDate != null) state.putString("date", selectedDate.toString());
         state.putBoolean("archive", archive);
         state.putInt("homeScroll", lesson == null && homeView != null ? homeView.getScrollY() : homeScroll);
         if (lesson != null) {
-            state.putString("lesson", lesson.id);
-            state.putInt("page", page);
+            state.putInt("day", lesson.number);
+            state.putString("part", content != null ? content.sections.get(step).part.name() : pendingPart);
+            state.putInt("scroll", content != null ? worksheet.getScrollY() : pendingScroll);
         }
     }
 
@@ -188,18 +175,18 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (lesson != null || archive || selectedDate != null) goBack();
+        if (lesson != null || archive) goBack();
         else super.onBackPressed();
     }
 
     private void goBack() {
         if (lesson != null) leaveWorksheet();
-        else chooseToday();
+        else chooseArchive(false);
     }
 
     private void updateBack() {
         if (android.os.Build.VERSION.SDK_INT < 33) return;
-        boolean handlesBack = lesson != null || archive || selectedDate != null;
+        boolean handlesBack = lesson != null || archive;
         if (handlesBack && backCallback == null) {
             backCallback = this::goBack;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -217,9 +204,14 @@ public final class MainActivity extends Activity {
     }
 
     private void refresh(boolean force) {
-        if (syncing) return;
+        if (syncing) {
+            if (!force) return;
+            // A manual refresh during an automatic check queues a fresh request.
+        }
         syncing = true;
+        if (force) manualSync = true;
         if (force && lesson == null) showHome();
+        int generation = ++syncGeneration;
         run(GitHubRepository.SYNC, () -> {
             GitHubRepository.Catalog before = repository.current();
             boolean linked = repository.connected();
@@ -229,8 +221,12 @@ public final class MainActivity extends Activity {
             } catch (Exception error) {
                 return new SyncResult(before, linked, message(error, "자료를 동기화할 수 없습니다."));
             }
-        }, this::applySync, error -> applySync(new SyncResult(catalog, connected,
-                message(error, "자료 목록을 읽을 수 없습니다."))));
+        }, result -> {
+            if (generation == syncGeneration) applySync(result);
+        }, error -> {
+            if (generation == syncGeneration) applySync(new SyncResult(catalog, connected,
+                    message(error, "자료 목록을 읽을 수 없습니다.")));
+        });
     }
 
     private static final class SyncResult {
@@ -247,15 +243,17 @@ public final class MainActivity extends Activity {
 
     private void applySync(SyncResult result) {
         syncing = false;
+        lastManualSync = manualSync && result.problem == null;
+        manualSync = false;
         catalog = result.catalog;
         connected = result.connected;
         syncProblem = result.problem;
-        if (restoreLesson != null) {
-            String id = restoreLesson;
-            restoreLesson = null;
+        if (restoreDay > 0) {
+            int number = restoreDay;
+            restoreDay = 0;
             for (Lesson candidate : catalog.lessons) {
-                if (candidate.id.equals(id)) {
-                    openLesson(candidate, restorePage);
+                if (candidate.number == number) {
+                    openLesson(candidate, pendingPart, pendingScroll);
                     return;
                 }
             }
@@ -274,157 +272,141 @@ public final class MainActivity extends Activity {
         header.addView(mark, new LinearLayout.LayoutParams(dp(42), dp(42)));
         Ui.gap(header, 10);
         header.addView(Ui.heading(this, "Daily English", 24, Ui.INK),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        View refresh = Ui.icon(this, "refresh", "GitHub 자료 새로고침", Ui.PAPER, Ui.BLUE,
-                () -> { if (connected) refresh(true); else showConnection(); });
-        refresh.setEnabled(!syncing);
-        header.addView(refresh);
+                new LinearLayout.LayoutParams(0, -2, 1));
+        if (syncing && manualSync) {
+            ProgressBar spinner = new ProgressBar(this);
+            spinner.setContentDescription("GitHub 자료 확인 중");
+            header.addView(spinner, new LinearLayout.LayoutParams(dp(26), dp(26)));
+            Ui.gap(header, 8);
+        } else {
+            View refresh = Ui.icon(this, "refresh", "GitHub 자료 새로고침", Ui.PAPER, Ui.BLUE,
+                    () -> { if (connected) refresh(true); else showConnection(); });
+            header.addView(refresh);
+        }
         header.addView(Ui.icon(this, "settings", "GitHub 연결 설정", Ui.PAPER, Ui.INK, this::showConnection));
         root.addView(header);
 
         homeView = new ScrollView(this);
         homeView.setFillViewport(true);
-        homeView.setClipToPadding(false);
         root.addView(homeView, new LinearLayout.LayoutParams(-1, 0, 1));
         FrameLayout outer = new FrameLayout(this);
         homeView.addView(outer, new ScrollView.LayoutParams(-1, -2));
         LinearLayout body = Ui.column(this);
         int width = Math.min(getResources().getConfiguration().screenWidthDp, 1040);
-        FrameLayout.LayoutParams bodyLayout = new FrameLayout.LayoutParams(dp(width), -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        outer.addView(body, bodyLayout);
+        outer.addView(body, new FrameLayout.LayoutParams(dp(width), -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         int spacing = width >= 600 ? 28 : 16;
         Ui.pad(body, spacing, 12, spacing, 24);
 
         LinearLayout tabs = Ui.row(this);
-        tabs.addView(Ui.button(this, "오늘의 학습", !archive && selectedDate == null ? Ui.WASH : Ui.PAPER,
-                !archive && selectedDate == null ? Ui.BLUE : Ui.MUTED, this::chooseToday));
+        tabs.addView(Ui.button(this, "이어서 학습", !archive ? Ui.WASH : Ui.PAPER,
+                !archive ? Ui.BLUE : Ui.MUTED, () -> chooseArchive(false)));
         Ui.gap(tabs, 8);
-        tabs.addView(Ui.button(this, "날짜별 자료", archive || selectedDate != null ? Ui.WASH : Ui.PAPER,
-                archive || selectedDate != null ? Ui.BLUE : Ui.MUTED, () -> {
-                    archive = true;
-                    resetHomeScroll();
-                    showHome();
-                }));
+        tabs.addView(Ui.button(this, "전체 Day", archive ? Ui.WASH : Ui.PAPER,
+                archive ? Ui.BLUE : Ui.MUTED, () -> chooseArchive(true)));
         body.addView(tabs);
+        showSyncStatus(body);
         Ui.gap(body, 16);
 
-        Map<LocalDate, List<Lesson>> dates = new LinkedHashMap<>();
-        for (Lesson item : catalog.lessons) dates.computeIfAbsent(item.date, date -> new ArrayList<>()).add(item);
-        LocalDate today = LocalDate.now(SEOUL);
-        LocalDate date = selectedDate != null ? selectedDate : today;
-        if (selectedDate == null && !dates.containsKey(today)) {
-            for (LocalDate available : dates.keySet()) {
-                if (!available.isAfter(today)) {
-                    date = available;
-                    break;
-                }
-            }
-        }
-
-        if (archive) {
-            showArchive(body, dates, today);
-        } else {
-            List<Lesson> items = dates.getOrDefault(date, Collections.emptyList());
-            showDay(body, date, today, items, width >= 680);
-        }
-        showSyncStatus(body);
+        List<Lesson> items = catalog.lessons;
+        if (items.isEmpty()) showEmpty(body);
+        else if (archive) showArchive(body, items, width >= 680);
+        else showContinue(body, items);
         ScrollView target = homeView;
         target.post(() -> target.scrollTo(0, homeScroll));
     }
 
-    private void chooseToday() {
-        archive = false;
-        selectedDate = null;
-        resetHomeScroll();
+    private void chooseArchive(boolean open) {
+        archive = open;
+        homeScroll = 0;
+        homeView = null;
         showHome();
     }
 
-    private void resetHomeScroll() {
-        homeScroll = 0;
-        homeView = null;
+    private void showEmpty(LinearLayout body) {
+        body.addView(Ui.heading(this, "Day 1부터 시작하기", 29, Ui.INK));
+        Ui.gap(body, 10);
+        String empty = syncing ? "GitHub에서 학습 자료를 확인하는 중입니다."
+                : connected ? "올라온 학습 자료가 없습니다." : "GitHub를 연결해 학습 자료를 불러오세요.";
+        body.addView(Ui.text(this, empty, 16, Ui.MUTED, false));
+        if (!connected && !syncing) {
+            Ui.gap(body, 14);
+            body.addView(Ui.button(this, "GitHub 연결", Ui.BLUE, Ui.WHITE, this::showConnection));
+        }
     }
 
-    private void showDay(LinearLayout body, LocalDate date, LocalDate today, List<Lesson> items, boolean columns) {
-        LinearLayout hero = Ui.row(this);
-        hero.setBackground(new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                new int[]{Ui.DEEP, 0xff2962d2}));
-        ((android.graphics.drawable.GradientDrawable) hero.getBackground()).setCornerRadius(dp(23));
-        Ui.pad(hero, 21, 24, 21, 24);
-        LinearLayout copy = Ui.column(this);
-        copy.addView(Ui.text(this, FULL_DATE.format(date), 14, 0xffdce9ff, true));
-        Ui.gap(copy, 7);
-        String heading = date.equals(today) ? "오늘의 영어" : selectedDate == null ? "최근 학습지" : "영어 학습지";
-        copy.addView(Ui.heading(this, heading, 33, Ui.WHITE));
-        if (!items.isEmpty()) {
-            Ui.gap(copy, 11);
-            long completed = 0;
-            for (Lesson item : items) if (completed(item)) completed++;
-            copy.addView(Ui.text(this, items.size() + "개 학습 세트  ·  " + completed + "개 완료", 15, Ui.WHITE, false));
+    private void showContinue(LinearLayout body, List<Lesson> items) {
+        Lesson firstIncomplete = null;
+        int done = 0;
+        for (Lesson item : items) {
+            if (completed(item)) done++;
+            else if (firstIncomplete == null) firstIncomplete = item;
         }
-        hero.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
-        View icon = Ui.book(this, 0xffc5daff, columns ? 62 : 42);
-        icon.setBackground(Ui.rounded(this, 0x24ffffff, 22, 0));
-        int size = dp(columns ? 94 : 59);
-        hero.addView(icon, new LinearLayout.LayoutParams(size, size));
+        LinearLayout hero = Ui.column(this);
+        GradientDrawable backdrop = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{Ui.DEEP, 0xff2962d2});
+        backdrop.setCornerRadius(dp(23));
+        hero.setBackground(backdrop);
+        Ui.pad(hero, 24, 23, 24, 23);
+        hero.addView(Ui.text(this, items.size() + "개 중 " + done + "개 완료", 14, 0xffdce9ff, true));
+        Ui.gap(hero, 8);
+        if (firstIncomplete == null) {
+            hero.addView(Ui.heading(this, "공개된 Day를 모두 완료했어요", 29, Ui.WHITE));
+            Ui.gap(hero, 15);
+            hero.addView(Ui.button(this, "전체 Day 다시 보기", Ui.WHITE, Ui.BLUE, () -> chooseArchive(true)));
+        } else {
+            Lesson upcoming = firstIncomplete;
+            TextView day = Ui.heading(this, upcoming.label(), 42, Ui.WHITE);
+            day.setTextLocale(Locale.ENGLISH);
+            hero.addView(day);
+            Ui.gap(hero, 3);
+            TextView topic = Ui.text(this, upcoming.title, 21, Ui.WHITE, true);
+            topic.setTextLocale(Locale.ENGLISH);
+            hero.addView(topic);
+            Ui.gap(hero, 18);
+            hero.addView(Ui.button(this, started(upcoming) ? upcoming.label() + " 이어서 학습"
+                    : upcoming.label() + " 시작하기", Ui.WHITE, Ui.BLUE, () -> openLesson(upcoming)));
+        }
         body.addView(hero);
 
-        Ui.gap(body, 21);
-        if (items.isEmpty()) {
-            String empty = !connected && !syncing ? "GitHub를 연결하면 학습지가 여기에 표시됩니다."
-                    : syncing ? "GitHub에서 학습지를 확인하는 중입니다." : "이 날짜의 학습지가 아직 없습니다.";
-            body.addView(Ui.text(this, empty, 16, Ui.MUTED, false));
-            if (!connected && !syncing) {
-                Ui.gap(body, 14);
-                body.addView(Ui.button(this, "GitHub 연결", Ui.BLUE, Ui.WHITE, this::showConnection));
-            }
-            return;
+        List<Lesson> sequence = new ArrayList<>();
+        int last = firstIncomplete == null ? items.size() : items.indexOf(firstIncomplete);
+        for (int index = last + 1; index < items.size() && sequence.size() < 3; index++) {
+            sequence.add(items.get(index));
         }
-
-        TextView label = Ui.text(this, "학습 세트", 18, Ui.INK, true);
-        if (android.os.Build.VERSION.SDK_INT >= 28) label.setAccessibilityHeading(true);
-        body.addView(label);
+        if (sequence.isEmpty()) return;
+        Ui.gap(body, 22);
+        body.addView(Ui.text(this, "이어지는 Day", 18, Ui.INK, true));
         Ui.gap(body, 10);
-        if (!columns) {
-            for (Lesson item : items) {
-                body.addView(lessonCard(item));
-                Ui.gap(body, 9);
-            }
-            return;
-        }
-        for (int i = 0; i < items.size(); i += 2) {
-            LinearLayout pair = Ui.row(this);
-            pair.setGravity(Gravity.TOP);
-            pair.addView(lessonCard(items.get(i)), new LinearLayout.LayoutParams(0, -2, 1));
-            Ui.gap(pair, 12);
-            if (i + 1 < items.size()) pair.addView(lessonCard(items.get(i + 1)), new LinearLayout.LayoutParams(0, -2, 1));
-            else pair.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-            body.addView(pair);
-            Ui.gap(body, 12);
+        for (Lesson item : sequence) {
+            body.addView(lessonCard(item));
+            Ui.gap(body, 8);
         }
     }
 
     private View lessonCard(Lesson item) {
         LinearLayout card = Ui.row(this);
-        card.setMinimumHeight(dp(92));
-        Ui.pad(card, 14, 13, 10, 13);
+        card.setMinimumHeight(dp(86));
+        Ui.pad(card, 14, 12, 14, 12);
         card.setBackground(Ui.touch(this, Ui.WHITE, 16, Ui.OUTLINE));
-        card.setOnClickListener(clicked -> openLesson(item, progress.getInt("page/" + item.id, 0)));
+        card.setOnClickListener(clicked -> openLesson(item));
         Ui.Accessibility.button(card);
-        TextView number = Ui.text(this, "DAY\n" + item.number, 13, Ui.BLUE, true);
+
+        TextView number = Ui.text(this, item.label(), 14, Ui.BLUE, true);
+        number.setTextLocale(Locale.ENGLISH);
         number.setGravity(Gravity.CENTER);
         number.setBackground(Ui.rounded(this, Ui.WASH, 12, 0));
-        card.addView(number, new LinearLayout.LayoutParams(dp(50), dp(52)));
+        Ui.pad(number, 9, 4, 9, 4);
+        number.setMinHeight(dp(48));
+        card.addView(number);
         Ui.gap(card, 12);
         LinearLayout details = Ui.column(this);
         TextView title = Ui.text(this, item.title, 17, Ui.INK, true);
         title.setTextLocale(Locale.ENGLISH);
         details.addView(title);
         boolean done = completed(item);
-        boolean stored = repository.isSaved(item);
-        String meta = done ? "완료" : progress.contains("page/" + item.id) ? "이어서 학습" : "교재 · 듣기";
-        if (stored) meta += "  ·  오프라인 저장됨";
-        Ui.gap(details, 4);
+        String meta = done ? "완료" : started(item) ? "학습 중" : "학습 시작";
+        if (repository.isSaved(item)) meta += "  ·  오프라인 저장됨";
+        Ui.gap(details, 3);
         details.addView(Ui.text(this, meta, 12, done ? Ui.GREEN : Ui.MUTED, true));
         card.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
         View arrow = Ui.icon(this, "right", "", Color.TRANSPARENT, Ui.BLUE, () -> {});
@@ -432,50 +414,40 @@ public final class MainActivity extends Activity {
         arrow.setClickable(false);
         arrow.setFocusable(false);
         arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        card.addView(arrow, new LinearLayout.LayoutParams(dp(27), dp(38)));
+        card.addView(arrow, new LinearLayout.LayoutParams(dp(24), dp(36)));
         return card;
     }
 
-    private void showArchive(LinearLayout body, Map<LocalDate, List<Lesson>> dates, LocalDate today) {
-        TextView heading = Ui.heading(this, "날짜별 자료", 32, Ui.INK);
+    private void showArchive(LinearLayout body, List<Lesson> items, boolean columns) {
+        TextView heading = Ui.heading(this, "전체 Day", 30, Ui.INK);
         if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         body.addView(heading);
-        Ui.gap(body, 16);
-        String month = "";
-        for (Map.Entry<LocalDate, List<Lesson>> entry : dates.entrySet()) {
-            LocalDate date = entry.getKey();
-            String group = date.getYear() + "년 " + date.getMonthValue() + "월";
-            if (!month.equals(group)) {
-                Ui.gap(body, 8);
-                body.addView(Ui.text(this, group, 16, Ui.MUTED, true));
-                Ui.gap(body, 8);
-                month = group;
+        Ui.gap(body, 11);
+        for (int index = 0; index < items.size();) {
+            if (columns) {
+                LinearLayout pair = Ui.row(this);
+                pair.setGravity(Gravity.TOP);
+                pair.addView(lessonCard(items.get(index++)), new LinearLayout.LayoutParams(0, -2, 1));
+                Ui.gap(pair, 12);
+                View right = index < items.size() ? lessonCard(items.get(index++)) : new View(this);
+                pair.addView(right, new LinearLayout.LayoutParams(0, -2, 1));
+                body.addView(pair);
+            } else {
+                body.addView(lessonCard(items.get(index++)));
             }
-            int done = 0;
-            for (Lesson item : entry.getValue()) if (completed(item)) done++;
-            String label = (date.equals(today) ? "오늘  ·  " : "") + SHORT_DATE.format(date)
-                    + "     " + done + "/" + entry.getValue().size() + " 완료";
-            TextView row = Ui.button(this, label, Ui.WHITE, Ui.INK, () -> {
-                archive = false;
-                selectedDate = date;
-                resetHomeScroll();
-                showHome();
-            });
-            row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            Ui.pad(row, 16, 0, 16, 0);
-            body.addView(row);
-            Ui.gap(body, 6);
+            Ui.gap(body, 9);
         }
-        if (dates.isEmpty()) body.addView(Ui.text(this, "표시할 학습지가 없습니다.", 16, Ui.MUTED, false));
     }
 
     private void showSyncStatus(LinearLayout body) {
-        if (syncProblem != null || syncing || catalog.checkedAt > 0) {
-            Ui.gap(body, 14);
-            String status = syncProblem != null ? syncProblem : syncing ? "GitHub 자료 확인 중…"
-                    : "GitHub 확인  " + TIME.format(Instant.ofEpochMilli(catalog.checkedAt)) + " KST";
-            body.addView(Ui.text(this, status, 12, Ui.MUTED, false));
-        }
+        String status = syncProblem;
+        if (syncing && manualSync) status = "GitHub 자료 확인 중…";
+        if (status == null && lastManualSync) status = "학습 자료를 확인했습니다.";
+        if (status == null) return;
+        Ui.gap(body, 7);
+        TextView label = Ui.text(this, status, 13, Ui.MUTED, false);
+        label.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        body.addView(label);
     }
 
     private void showConnection() {
@@ -537,91 +509,141 @@ public final class MainActivity extends Activity {
         }, result -> applySync(new SyncResult(result, false, null)), error -> toast("연결을 해제할 수 없습니다."));
     }
 
-    private void openLesson(Lesson item, int startPage) {
-        if (homeView != null) homeScroll = homeView.getScrollY();
-        lesson = item;
-        page = startPage;
-        total = 0;
-        pageLoading = true;
-        undoable = false;
-        scriptLoading = false;
-        saved = repository.isSaved(item);
-        pageError = null;
-        tool = WorksheetView.Tool.PEN;
-        int generation = ++sheetGeneration;
-        worksheet = new WorksheetView(this, item, new WorksheetView.Listener() {
-            @Override public void pageChanged(int index, int count, boolean loading) {
-                if (sheetGeneration != generation) return;
-                pageLoading = loading;
-                if (!loading && count > 0) {
-                    page = index;
-                    total = count;
-                    progress.edit().putInt("page/" + item.id, page).apply();
-                }
-                updateWorksheet();
-            }
-
-            @Override public void inkChanged(boolean canUndo) {
-                if (sheetGeneration != generation) return;
-                undoable = canUndo;
-                updateWorksheet();
-            }
-
-            @Override public void failed(String message) {
-                if (sheetGeneration != generation) return;
-                if (total == 0) {
-                    pageError = message;
-                    updateWorksheet();
-                } else {
-                    toast(message);
-                }
-            }
-        });
-        showWorksheet();
-        fetchWorksheet(item, startPage, generation);
+    private void openLesson(Lesson item) {
+        openLesson(item, null, 0);
     }
 
-    private void fetchWorksheet(Lesson item, int startPage, int generation) {
-        pageLoading = true;
-        pageError = null;
+    private void openLesson(Lesson item, String restoredPart, int restoredScroll) {
+        if (homeView != null) homeScroll = homeView.getScrollY();
+        lesson = item;
+        content = null;
+        step = 0;
+        lessonLoading = true;
+        scriptLoading = false;
+        saved = repository.isSaved(item);
+        lessonError = null;
+        String destination = restoredPart != null ? restoredPart :
+                progress.getString("section/" + item.dayKey(), null);
+        pendingPart = destination;
+        pendingScroll = restoredPart != null ? restoredScroll : progress.getInt("scroll/" + item.dayKey(), 0);
+        int generation = ++sheetGeneration;
+        worksheet = new WorksheetView(this, item, progress, () -> toast("필기를 저장하지 못했습니다."));
+        showWorksheet();
+        fetchWorksheet(item, generation);
+    }
+
+    private void fetchWorksheet(Lesson item, int generation) {
+        lessonLoading = true;
+        lessonError = null;
         updateWorksheet();
-        run(GitHubRepository.FILES, () -> repository.open(item, Lesson.Kind.PDF), file -> {
-            if (sheetGeneration == generation) worksheet.open(file, startPage);
+        run(GitHubRepository.FILES, () -> {
+            File file = repository.open(item, Lesson.Kind.PDF);
+            try {
+                return StudyDocument.read(this, file, item);
+            } catch (Exception error) {
+                if (error.getMessage() != null && error.getMessage().startsWith("학습지에서")) throw error;
+                throw new java.io.IOException("학습지 내용을 읽지 못했습니다. 자료를 다시 확인해 주세요.", error);
+            }
+        }, loaded -> {
+            if (sheetGeneration != generation) return;
+            content = loaded;
+            lessonLoading = false;
+            String destination = pendingPart;
+            if (destination == null) {
+                int oldPage = progress.getInt("page/" + item.id, 0);
+                if (oldPage >= 0 && oldPage < loaded.sourcePages.size()) {
+                    destination = loaded.sourcePages.get(oldPage).name();
+                }
+            }
+            int initial = 0;
+            for (int index = 0; index < loaded.sections.size(); index++) {
+                if (loaded.sections.get(index).part.name().equals(destination)) {
+                    initial = index;
+                    break;
+                }
+            }
+            renderStep(initial, pendingScroll);
         }, error -> {
             if (sheetGeneration != generation) return;
-            pageLoading = false;
-            pageError = message(error, "학습지를 불러올 수 없습니다.");
+            lessonLoading = false;
+            lessonError = message(error, "학습지를 불러올 수 없습니다.");
             updateWorksheet();
         });
     }
 
-    private void leaveWorksheet() {
+    private void renderStep(int index, int scroll) {
+        if (content == null || index < 0 || index >= content.sections.size()) return;
+        if (index != step && getCurrentFocus() instanceof EditText) {
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(worksheet.getWindowToken(), 0);
+            getCurrentFocus().clearFocus();
+        }
+        step = index;
+        StudyContent.Section section = content.sections.get(index);
+        progress.edit().putString("section/" + lesson.dayKey(), section.part.name())
+                .putInt("scroll/" + lesson.dayKey(), scroll).apply();
+        worksheet.show(section, index, content.sections.size(), scroll);
+        updateWorksheet();
+    }
+
+    private void saveReadingPosition() {
+        if (lesson != null && content != null && worksheet != null) {
+            progress.edit().putInt("scroll/" + lesson.dayKey(), worksheet.getScrollY()).apply();
+        }
+    }
+
+    private void resetWorksheet() {
+        saveReadingPosition();
         sheetGeneration++;
         audioGeneration++;
         track = null;
         audioError = null;
         audio.release();
-        worksheet.close();
         worksheet = null;
         lesson = null;
+        content = null;
         pages = null;
         dialogue = null;
-        if (homeView != null) homeView = null;
+        homeView = null;
+    }
+
+    private void leaveWorksheet() {
+        resetWorksheet();
         showHome();
+    }
+
+    private void finishDay() {
+        if (!completed(lesson)) {
+            progress.edit().putBoolean("done/" + lesson.dayKey(), true).apply();
+            toast(lesson.label() + " 학습을 완료했습니다.");
+        }
+        Lesson nextLesson = followingLesson();
+        if (nextLesson == null) {
+            archive = false;
+            leaveWorksheet();
+        } else {
+            resetWorksheet();
+            openLesson(nextLesson);
+        }
+    }
+
+    private Lesson followingLesson() {
+        for (Lesson item : catalog.lessons) if (item.number > lesson.number) return item;
+        return null;
     }
 
     private void showWorksheet() {
         LinearLayout root = root(Ui.PAPER);
-        boolean wide = getResources().getConfiguration().screenWidthDp >= 720;
+        boolean wide = getResources().getConfiguration().screenWidthDp >= 760;
         LinearLayout top = Ui.row(this);
         Ui.pad(top, 5, 3, 10, 3);
-        top.addView(Ui.icon(this, "back", "학습 목록으로 돌아가기", Ui.PAPER, Ui.INK, this::leaveWorksheet));
+        top.addView(Ui.icon(this, "back", "Day 목록으로 돌아가기", Ui.PAPER, Ui.INK, this::leaveWorksheet));
         LinearLayout title = Ui.column(this);
-        TextView day = Ui.text(this, "DAY " + lesson.number + "  ·  " + lesson.date, 11, Ui.BLUE, true);
+        TextView day = Ui.text(this, lesson.label(), 13, Ui.BLUE, true);
+        day.setTextLocale(Locale.ENGLISH);
         title.addView(day);
-        TextView topic = Ui.text(this, lesson.title, 16, Ui.INK, true);
+        TextView topic = Ui.text(this, lesson.title, 17, Ui.INK, true);
         topic.setTextLocale(Locale.ENGLISH);
-        topic.setSingleLine(true);
+        topic.setMaxLines(2);
         topic.setEllipsize(TextUtils.TruncateAt.END);
         title.addView(topic);
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
@@ -633,21 +655,6 @@ public final class MainActivity extends Activity {
         root.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout sheet = Ui.column(this);
         area.addView(sheet, new LinearLayout.LayoutParams(0, -1, 1));
-        LinearLayout tools = Ui.row(this);
-        tools.setGravity(Gravity.CENTER);
-        tools.setBackgroundColor(Ui.WHITE);
-        pen = Ui.icon(this, "pen", "S펜 모드", Ui.WHITE, Ui.BLUE, () -> setTool(WorksheetView.Tool.PEN));
-        finger = Ui.icon(this, "finger", "손가락 필기", Ui.WHITE, Ui.BLUE, () -> setTool(WorksheetView.Tool.FINGER));
-        eraser = Ui.icon(this, "erase", "획 지우개", Ui.WHITE, Ui.BLUE, () -> setTool(WorksheetView.Tool.ERASER));
-        undo = Ui.icon(this, "undo", "필기 실행 취소", Ui.WHITE, Ui.BLUE, () -> worksheet.undo());
-        tools.addView(pen);
-        tools.addView(finger);
-        tools.addView(eraser);
-        tools.addView(undo);
-        tools.addView(Ui.icon(this, "minus", "학습지 축소", Ui.WHITE, Ui.INK, () -> worksheet.zoomBy(0.8f)));
-        tools.addView(Ui.icon(this, "plus", "학습지 확대", Ui.WHITE, Ui.INK, () -> worksheet.zoomBy(1.25f)));
-        sheet.addView(tools);
-
         FrameLayout viewport = new FrameLayout(this);
         sheet.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
         if (worksheet.getParent() instanceof ViewGroup) ((ViewGroup) worksheet.getParent()).removeView(worksheet);
@@ -657,15 +664,16 @@ public final class MainActivity extends Activity {
         statusLayout.setMargins(dp(20), 0, dp(20), 0);
         viewport.addView(status, statusLayout);
         sheetStatus = status;
+
         LinearLayout nav = Ui.row(this);
         nav.setGravity(Gravity.CENTER);
         nav.setBackgroundColor(Ui.WHITE);
-        previous = Ui.icon(this, "left", "이전 페이지", Ui.WHITE, Ui.BLUE, () -> worksheet.go(-1));
-        next = Ui.icon(this, "right", "다음 페이지", Ui.WHITE, Ui.BLUE, () -> worksheet.go(1));
-        pages = Ui.text(this, "", 14, Ui.INK, true);
-        pages.setGravity(Gravity.CENTER);
+        Ui.pad(nav, 7, 2, 7, 2);
+        previous = Ui.icon(this, "left", "이전 학습 단계", Ui.WHITE, Ui.BLUE, () -> renderStep(step - 1, 0));
+        pages = Ui.button(this, "", Ui.WHITE, Ui.BLUE, this::chooseStep);
+        next = Ui.button(this, "다음 단계", Ui.WASH, Ui.BLUE, this::nextStep);
         nav.addView(previous);
-        nav.addView(pages, new LinearLayout.LayoutParams(dp(92), -2));
+        nav.addView(pages, new LinearLayout.LayoutParams(0, -2, 1));
         nav.addView(next);
         sheet.addView(nav);
 
@@ -676,7 +684,7 @@ public final class MainActivity extends Activity {
             ScrollView sidebar = new ScrollView(this);
             sidebar.setFillViewport(true);
             sidebar.addView(panel, new ScrollView.LayoutParams(-1, -2));
-            area.addView(sidebar, new LinearLayout.LayoutParams(dp(260), -1));
+            area.addView(sidebar, new LinearLayout.LayoutParams(dp(250), -1));
             panel.addView(Ui.heading(this, "듣기 연습", 22, Ui.INK));
             Ui.gap(panel, 10);
         } else {
@@ -731,50 +739,88 @@ public final class MainActivity extends Activity {
             panel.addView(saveButton);
             Ui.gap(panel, 16);
             panel.addView(completeButton);
+            if (legacyInk().length != 0) {
+                Ui.gap(panel, 8);
+                panel.addView(Ui.button(this, "이전 교재 필기", Ui.WHITE, Ui.INK, this::showLegacyInk));
+            }
         }
         updateWorksheet();
         updateAudio();
         updateActions();
     }
 
+    private void chooseStep() {
+        if (content == null) return;
+        String[] titles = new String[content.sections.size()];
+        for (int i = 0; i < titles.length; i++) titles[i] = content.sections.get(i).part.label;
+        new AlertDialog.Builder(this).setTitle("학습 단계")
+                .setSingleChoiceItems(titles, step, (dialog, index) -> {
+                    dialog.dismiss();
+                    renderStep(index, 0);
+                }).setNegativeButton("닫기", null).show();
+    }
+
+    private void nextStep() {
+        if (content == null) return;
+        if (step + 1 < content.sections.size()) renderStep(step + 1, 0);
+        else finishDay();
+    }
+
     private void updateWorksheet() {
         if (pages == null || lesson == null) return;
-        pages.setText(total > 0 ? (page + 1) + " / " + total : "—");
-        enable(previous, !pageLoading && page > 0);
-        enable(next, !pageLoading && page + 1 < total);
-        enable(undo, !pageLoading && undoable);
-        paintTool(pen, tool == WorksheetView.Tool.PEN);
-        paintTool(finger, tool == WorksheetView.Tool.FINGER);
-        paintTool(eraser, tool == WorksheetView.Tool.ERASER);
+        boolean ready = !lessonLoading && content != null;
+        pages.setText(ready ? content.sections.get(step).part.label : "학습 단계");
+        pages.setContentDescription(ready ? "학습 단계 선택, " + (step + 1) + " / " + content.sections.size()
+                + ", " + content.sections.get(step).part.label : "학습 단계");
+        enable(pages, ready);
+        enable(previous, ready && step > 0);
+        enable(next, ready);
+        boolean atEnd = ready && step + 1 == content.sections.size();
+        next.setText(atEnd ? (followingLesson() != null ? "다음 Day" : "Day 마치기") : "다음 단계");
         FrameLayout status = (FrameLayout) sheetStatus;
         status.removeAllViews();
-        if (pageError != null) {
+        if (lessonError != null) {
             LinearLayout card = Ui.column(this);
             Ui.pad(card, 16, 12, 16, 12);
             card.setBackground(Ui.rounded(this, Ui.WHITE, 16, Ui.OUTLINE));
-            TextView text = Ui.text(this, pageError, 15, Ui.INK, false);
+            TextView text = Ui.text(this, lessonError, 15, Ui.INK, false);
             text.setGravity(Gravity.CENTER);
             card.addView(text);
             Ui.gap(card, 8);
             card.addView(Ui.button(this, "다시 시도", Ui.WASH, Ui.BLUE,
-                    () -> fetchWorksheet(lesson, page, sheetGeneration)));
+                    () -> fetchWorksheet(lesson, sheetGeneration)));
             status.addView(card, new FrameLayout.LayoutParams(-1, -2));
-        } else if (pageLoading) {
-            ProgressBar progressBar = new ProgressBar(this);
-            progressBar.setContentDescription("학습지 여는 중");
-            status.addView(progressBar, new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
+        } else if (lessonLoading) {
+            ProgressBar loading = new ProgressBar(this);
+            loading.setContentDescription("학습지 여는 중");
+            status.addView(loading, new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
         }
     }
 
-    private void setTool(WorksheetView.Tool nextTool) {
-        tool = nextTool;
-        worksheet.setTool(tool);
-        updateWorksheet();
+    private File[] legacyInk() {
+        File directory = new File(getFilesDir(), "ink/" + lesson.id);
+        File[] files = directory.listFiles((folder, name) -> name.matches("[0-9]+\\.json"));
+        if (files == null) return new File[0];
+        Arrays.sort(files, (left, right) -> Integer.compare(legacyPage(left), legacyPage(right)));
+        return files;
     }
 
-    private void paintTool(View view, boolean selected) {
-        view.setSelected(selected);
-        view.setBackground(Ui.touch(this, selected ? Ui.WASH : Ui.WHITE, 12, 0));
+    private static int legacyPage(File file) {
+        return Integer.parseInt(file.getName().replace(".json", "")) + 1;
+    }
+
+    private void showLegacyInk() {
+        File[] files = legacyInk();
+        String[] labels = new String[files.length];
+        for (int i = 0; i < files.length; i++) labels[i] = "이전 교재 " + legacyPage(files[i]) + "쪽 필기";
+        new AlertDialog.Builder(this).setTitle("이전 교재 필기")
+                .setItems(labels, (dialog, index) -> {
+                    FrameLayout frame = new FrameLayout(this);
+                    InkPad paper = new InkPad(this, files[index], true, () -> toast("필기를 읽을 수 없습니다."));
+                    frame.addView(paper, new FrameLayout.LayoutParams(-1, dp(380)));
+                    new AlertDialog.Builder(this).setTitle(labels[index]).setView(frame)
+                            .setPositiveButton("닫기", null).show();
+                }).setNegativeButton("닫기", null).show();
     }
 
     private void showStudyActions() {
@@ -801,6 +847,13 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             toggleComplete();
         }));
+        if (legacyInk().length != 0) {
+            Ui.gap(menu, 7);
+            menu.addView(Ui.button(this, "이전 교재 필기", Ui.WHITE, Ui.INK, () -> {
+                dialog.dismiss();
+                showLegacyInk();
+            }));
+        }
         dialog.show();
     }
 
@@ -826,12 +879,17 @@ public final class MainActivity extends Activity {
     }
 
     private boolean completed(Lesson item) {
-        return progress.getBoolean("done/" + item.id, false);
+        return progress.getBoolean("done/" + item.dayKey(),
+                progress.getBoolean("done/" + item.id, false));
+    }
+
+    private boolean started(Lesson item) {
+        return progress.contains("section/" + item.dayKey()) || progress.contains("page/" + item.id);
     }
 
     private void toggleComplete() {
         boolean done = !completed(lesson);
-        progress.edit().putBoolean("done/" + lesson.id, done).apply();
+        progress.edit().putBoolean("done/" + lesson.dayKey(), done).apply();
         updateActions();
         toast(done ? "학습 완료로 표시했습니다." : "완료 표시를 취소했습니다.");
     }
@@ -977,13 +1035,15 @@ public final class MainActivity extends Activity {
         result.setOnApplyWindowInsetsListener((view, insets) -> {
             if (android.os.Build.VERSION.SDK_INT >= 30) {
                 Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
+                view.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, keyboard.bottom));
             } else {
                 view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                         insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             }
             return insets;
         });
+        result.setFocusableInTouchMode(true);
         setContentView(result);
         updateBack();
         result.requestApplyInsets();
