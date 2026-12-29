@@ -395,9 +395,9 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < items.size(); i += 2) {
             LinearLayout pair = Ui.row(this);
             pair.setGravity(Gravity.TOP);
-            pair.addView(lessonCard(items.get(i)), new LinearLayout.LayoutParams(0, -1, 1));
+            pair.addView(lessonCard(items.get(i)), new LinearLayout.LayoutParams(0, -2, 1));
             Ui.gap(pair, 12);
-            if (i + 1 < items.size()) pair.addView(lessonCard(items.get(i + 1)), new LinearLayout.LayoutParams(0, -1, 1));
+            if (i + 1 < items.size()) pair.addView(lessonCard(items.get(i + 1)), new LinearLayout.LayoutParams(0, -2, 1));
             else pair.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
             body.addView(pair);
             Ui.gap(body, 12);
