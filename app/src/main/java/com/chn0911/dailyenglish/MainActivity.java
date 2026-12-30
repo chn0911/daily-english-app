@@ -18,6 +18,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
@@ -68,6 +69,13 @@ public final class MainActivity extends Activity {
     private WorksheetView worksheet;
     private OriginalPdfView originalPdf;
     private boolean pdfMode;
+    private boolean pdfFocus;
+    private boolean focusToolsVisible = true;
+    private boolean focusAudioExpanded;
+    private boolean focusClean;
+    private View focusHeader, focusToolbar, focusPanel, focusRestore;
+    private TextView focusToolsToggle, focusAudioToggle;
+    private View pdfFit;
     private boolean textRequested;
     private boolean pdfRequested;
     private int pdfPage;
@@ -149,6 +157,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
+        applyStudyWindowMode();
         main.post(ticker);
         main.post(autoSync);
     }
@@ -189,13 +198,20 @@ public final class MainActivity extends Activity {
         else { saveReadingPosition(); showWorksheet(); }
     }
 
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && pdfFocus) applyStudyWindowMode();
+    }
+
     @Override public void onBackPressed() {
         if (lesson != null || archive) goBack();
         else super.onBackPressed();
     }
 
     private void goBack() {
-        if (lesson != null) leaveWorksheet();
+        if (lesson != null && pdfFocus && focusClean) toggleFocusClean();
+        else if (lesson != null && pdfFocus) togglePdfFocus();
+        else if (lesson != null) leaveWorksheet();
         else chooseArchive(false);
     }
 
@@ -537,6 +553,10 @@ public final class MainActivity extends Activity {
         textRequested = false;
         pdfRequested = false;
         pdfMode = progress.getBoolean("mode/originalPdf", false);
+        pdfFocus = pdfMode && progress.getBoolean("mode/pdfFocus", false);
+        focusClean = false;
+        focusToolsVisible = progress.getBoolean("mode/focusTools", true);
+        focusAudioExpanded = progress.getBoolean("mode/focusAudioExpanded", false);
         pdfPage = Math.max(0, progress.getInt("page/" + item.id, 0));
         pdfRequestedPage = pdfPage;
         pdfTotal = 0;
@@ -604,7 +624,9 @@ public final class MainActivity extends Activity {
             getCurrentFocus().clearFocus();
         }
         pdfMode = original;
-        progress.edit().putBoolean("mode/originalPdf", original).apply();
+        if (!original) pdfFocus = false;
+        progress.edit().putBoolean("mode/originalPdf", original)
+                .putBoolean("mode/pdfFocus", pdfFocus).apply();
         showWorksheet();
         if (!original && content != null) {
             int restore = progress.getInt("scroll/" + lesson.dayKey(), 0);
@@ -702,6 +724,10 @@ public final class MainActivity extends Activity {
         worksheet = null;
         lesson = null;
         content = null;
+        pdfFocus = false;
+        focusHeader = focusToolbar = focusPanel = focusRestore = pdfFit = null;
+        focusClean = false;
+        focusToolsToggle = focusAudioToggle = null;
         pages = null;
         dialogue = null;
         homeView = null;
@@ -732,7 +758,20 @@ public final class MainActivity extends Activity {
         return null;
     }
 
+    private void togglePdfFocus() {
+        if (lesson == null || !pdfMode || originalPdf == null) return;
+        originalPdf.flushInk();
+        pdfFocus = !pdfFocus;
+        focusClean = false;
+        progress.edit().putBoolean("mode/pdfFocus", pdfFocus).apply();
+        showWorksheet();
+    }
+
     private void showWorksheet() {
+        if (pdfMode && pdfFocus) { showFocusWorksheet(); return; }
+        if (originalPdf != null) originalPdf.setFocusMode(false);
+        focusHeader = focusToolbar = focusPanel = focusRestore = pdfFit = null;
+        focusToolsToggle = focusAudioToggle = null;
         LinearLayout root = root(Ui.PAPER);
         boolean wide = getResources().getConfiguration().screenWidthDp >= 760;
         LinearLayout top = Ui.row(this);
@@ -755,6 +794,13 @@ public final class MainActivity extends Activity {
         modes.addView(modeButton("단계별 학습", !pdfMode, false), new LinearLayout.LayoutParams(0, -2, 1));
         Ui.gap(modes, 6);
         modes.addView(modeButton("원본 PDF", pdfMode, true), new LinearLayout.LayoutParams(0, -2, 1));
+        if (pdfMode) {
+            Ui.gap(modes, 6);
+            TextView fullscreen = Ui.button(this, "전체화면", Ui.WHITE, Ui.BLUE, this::togglePdfFocus);
+            fullscreen.setContentDescription("PDF 전체화면 집중 모드");
+            Ui.pad(fullscreen, 9, 0, 9, 0);
+            modes.addView(fullscreen);
+        }
         root.addView(modes);
 
         LinearLayout area = Ui.row(this);
@@ -762,7 +808,7 @@ public final class MainActivity extends Activity {
         root.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout sheet = Ui.column(this);
         area.addView(sheet, new LinearLayout.LayoutParams(0, -1, 1));
-        if (pdfMode) addPdfTools(sheet);
+        if (pdfMode) sheet.addView(pdfTools(false));
         else pdfPen = pdfFinger = pdfEraser = pdfUndo = null;
         FrameLayout viewport = new FrameLayout(this);
         sheet.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -801,40 +847,7 @@ public final class MainActivity extends Activity {
         } else {
             root.addView(panel);
         }
-        LinearLayout tracks = wide ? Ui.column(this) : Ui.row(this);
-        dialogue = Ui.button(this, "▷  자연 대화", Ui.WASH, Ui.BLUE, () -> play(Lesson.Kind.DIALOGUE));
-        shadow = Ui.button(this, "▷  느린 쉐도잉", Ui.WASH, Ui.BLUE, () -> play(Lesson.Kind.SHADOW));
-        if (wide) {
-            tracks.addView(dialogue);
-            Ui.gap(tracks, 6);
-            tracks.addView(shadow);
-        } else {
-            tracks.addView(dialogue, new LinearLayout.LayoutParams(0, -2, 1));
-            Ui.gap(tracks, 6);
-            tracks.addView(shadow, new LinearLayout.LayoutParams(0, -2, 1));
-        }
-        panel.addView(tracks);
-        audioStatus = Ui.text(this, "", 12, Ui.MUTED, false);
-        audioStatus.setGravity(Gravity.CENTER);
-        panel.addView(audioStatus);
-        seeking = false;
-        transport = Ui.column(this);
-        LinearLayout timeline = Ui.row(this);
-        seek = new SeekBar(this);
-        seek.setContentDescription("음원 재생 위치");
-        seek.setMax(1000);
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int position, boolean fromUser) {
-                if (fromUser && audio.ready()) audio.seek(Math.round(audio.duration() * position / 1000f));
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) { seeking = true; }
-            @Override public void onStopTrackingTouch(SeekBar bar) { seeking = false; }
-        });
-        timeline.addView(seek, new LinearLayout.LayoutParams(0, dp(36), 1));
-        time = Ui.text(this, "", 11, Ui.MUTED, false);
-        timeline.addView(time);
-        transport.addView(timeline);
-        panel.addView(transport);
+        addAudioControls(panel, wide, false);
         scriptButton = null;
         saveButton = null;
         completeButton = null;
@@ -860,6 +873,165 @@ public final class MainActivity extends Activity {
         updateActions();
     }
 
+    private void showFocusWorksheet() {
+        originalPdf.setFocusMode(true);
+        LinearLayout root = root(Ui.CANVAS);
+        LinearLayout top = Ui.row(this);
+        top.setBackgroundColor(Ui.WHITE);
+        Ui.pad(top, 2, 0, 4, 0);
+        top.addView(Ui.icon(this, "collapse", "전체화면 종료", Ui.WHITE, Ui.BLUE, this::togglePdfFocus));
+        TextView day = Ui.text(this, lesson.label(), 12, Ui.INK, true);
+        day.setSingleLine(true);
+        day.setTextLocale(Locale.ENGLISH);
+        if (getResources().getConfiguration().screenWidthDp >= 440) top.addView(day);
+        previous = Ui.icon(this, "left", "이전 페이지", Ui.WHITE, Ui.BLUE, () -> originalPdf.go(-1));
+        pages = Ui.button(this, "", Ui.WHITE, Ui.BLUE, this::chooseLocation);
+        Ui.pad(pages, 3, 0, 3, 0);
+        next = Ui.button(this, "다음 쪽", Ui.WASH, Ui.BLUE, this::nextLocation);
+        Ui.pad(next, 8, 0, 8, 0);
+        top.addView(previous);
+        top.addView(pages, new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(next);
+        top.addView(Ui.icon(this, "expand", "PDF만 보기, 도구 숨기기", Ui.WHITE, Ui.BLUE, this::toggleFocusClean));
+        root.addView(top);
+        focusHeader = top;
+
+        FrameLayout viewport = new FrameLayout(this);
+        root.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (originalPdf.getParent() instanceof ViewGroup) {
+            ((ViewGroup) originalPdf.getParent()).removeView(originalPdf);
+        }
+        viewport.addView(originalPdf, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout status = new FrameLayout(this);
+        FrameLayout.LayoutParams statusLayout = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+        statusLayout.setMargins(dp(20), 0, dp(20), 0);
+        viewport.addView(status, statusLayout);
+        sheetStatus = status;
+        focusRestore = Ui.icon(this, "collapse", "PDF 보기 도구 다시 표시",
+                Ui.BLUE, Ui.WHITE, this::toggleFocusClean);
+        focusRestore.setElevation(dp(5));
+        FrameLayout.LayoutParams restorePosition = new FrameLayout.LayoutParams(
+                dp(48), dp(48), Gravity.BOTTOM | Gravity.END);
+        restorePosition.setMargins(dp(8), dp(8), dp(8), dp(8));
+        viewport.addView(focusRestore, restorePosition);
+
+        focusToolbar = pdfTools(true);
+        root.addView(focusToolbar);
+        show(focusToolbar, focusToolsVisible);
+        LinearLayout panel = Ui.column(this);
+        panel.setBackgroundColor(Ui.WHITE);
+        Ui.pad(panel, 5, 2, 5, 3);
+        root.addView(panel);
+        focusPanel = panel;
+        addAudioControls(panel, false, true);
+        applyFocusChrome();
+        // Focus mode only changes the layout. The current lesson, PDF, and MediaPlayer remain alive.
+        scriptButton = null;
+        saveButton = null;
+        completeButton = null;
+        updateWorksheet();
+        updateAudio();
+    }
+
+    private void toggleFocusClean() {
+        if (!pdfFocus) return;
+        originalPdf.flushInk();
+        focusClean = !focusClean;
+        applyFocusChrome();
+    }
+
+    private void applyFocusChrome() {
+        if (focusHeader == null || focusPanel == null || focusRestore == null) return;
+        show(focusHeader, !focusClean);
+        show(focusToolbar, !focusClean && focusToolsVisible);
+        show(focusPanel, !focusClean);
+        show(focusRestore, focusClean);
+    }
+
+    private void toggleFocusTools() {
+        focusToolsVisible = !focusToolsVisible;
+        if (!focusToolsVisible && originalPdf != null) originalPdf.flushInk();
+        progress.edit().putBoolean("mode/focusTools", focusToolsVisible).apply();
+        applyFocusChrome();
+        paintFocusButtons();
+    }
+
+    private void toggleFocusAudio() {
+        focusAudioExpanded = !focusAudioExpanded;
+        progress.edit().putBoolean("mode/focusAudioExpanded", focusAudioExpanded).apply();
+        paintFocusButtons();
+        updateAudio();
+    }
+
+    private void paintFocusButtons() {
+        if (focusToolsToggle != null) {
+            focusToolsToggle.setSelected(focusToolsVisible);
+            focusToolsToggle.setBackground(Ui.touch(this,
+                    focusToolsVisible ? Ui.BLUE : Ui.WASH, 12, 0));
+            focusToolsToggle.setTextColor(focusToolsVisible ? Ui.WHITE : Ui.BLUE);
+            focusToolsToggle.setContentDescription(focusToolsVisible ? "필기 도구 숨기기" : "필기 도구 표시");
+        }
+        if (focusAudioToggle != null) {
+            focusAudioToggle.setSelected(focusAudioExpanded);
+            focusAudioToggle.setBackground(Ui.touch(this,
+                    focusAudioExpanded ? Ui.BLUE : Ui.WASH, 12, 0));
+            focusAudioToggle.setTextColor(focusAudioExpanded ? Ui.WHITE : Ui.BLUE);
+            focusAudioToggle.setContentDescription(focusAudioExpanded ? "재생 위치 막대 숨기기" : "재생 위치 막대 표시");
+        }
+    }
+
+    private void addAudioControls(LinearLayout panel, boolean wide, boolean focus) {
+        LinearLayout tracks = wide ? Ui.column(this) : Ui.row(this);
+        dialogue = Ui.button(this, "▷  자연 대화", Ui.WASH, Ui.BLUE, () -> play(Lesson.Kind.DIALOGUE));
+        shadow = Ui.button(this, "▷  느린 쉐도잉", Ui.WASH, Ui.BLUE, () -> play(Lesson.Kind.SHADOW));
+        if (wide) {
+            tracks.addView(dialogue);
+            Ui.gap(tracks, 6);
+            tracks.addView(shadow);
+        } else {
+            tracks.addView(dialogue, new LinearLayout.LayoutParams(0, -2, 1));
+            Ui.gap(tracks, 6);
+            tracks.addView(shadow, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        if (focus) {
+            focusToolsToggle = Ui.button(this, "필기", Ui.WASH, Ui.BLUE, this::toggleFocusTools);
+            Ui.pad(focusToolsToggle, 8, 0, 8, 0);
+            focusToolsToggle.setTextSize(12);
+            tracks.addView(focusToolsToggle, 0);
+            focusAudioToggle = Ui.button(this, "재생바", Ui.WASH, Ui.BLUE, this::toggleFocusAudio);
+            Ui.pad(focusAudioToggle, 8, 0, 8, 0);
+            focusAudioToggle.setTextSize(12);
+            tracks.addView(focusAudioToggle);
+            for (TextView button : new TextView[]{dialogue, shadow}) {
+                button.setTextSize(12);
+                Ui.pad(button, 4, 0, 4, 0);
+            }
+            paintFocusButtons();
+        }
+        panel.addView(tracks);
+        audioStatus = Ui.text(this, "", 12, Ui.MUTED, false);
+        audioStatus.setGravity(Gravity.CENTER);
+        panel.addView(audioStatus);
+        seeking = false;
+        transport = Ui.column(this);
+        LinearLayout timeline = Ui.row(this);
+        seek = new SeekBar(this);
+        seek.setContentDescription("음원 재생 위치");
+        seek.setMax(1000);
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int position, boolean fromUser) {
+                if (fromUser && audio.ready()) audio.seek(Math.round(audio.duration() * position / 1000f));
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) { seeking = true; }
+            @Override public void onStopTrackingTouch(SeekBar bar) { seeking = false; }
+        });
+        timeline.addView(seek, new LinearLayout.LayoutParams(0, dp(36), 1));
+        time = Ui.text(this, "", 11, Ui.MUTED, false);
+        timeline.addView(time);
+        transport.addView(timeline);
+        panel.addView(transport);
+    }
+
     private TextView modeButton(String title, boolean selected, boolean original) {
         TextView button = Ui.button(this, title, selected ? Ui.BLUE : Ui.WASH,
                 selected ? Ui.WHITE : Ui.BLUE, () -> switchMode(original));
@@ -868,7 +1040,7 @@ public final class MainActivity extends Activity {
         return button;
     }
 
-    private void addPdfTools(LinearLayout sheet) {
+    private LinearLayout pdfTools(boolean focus) {
         LinearLayout tools = Ui.row(this);
         tools.setGravity(Gravity.CENTER);
         tools.setBackgroundColor(Ui.WHITE);
@@ -885,7 +1057,27 @@ public final class MainActivity extends Activity {
         tools.addView(pdfUndo);
         tools.addView(Ui.icon(this, "minus", "원본 PDF 축소", Ui.WHITE, Ui.INK, () -> originalPdf.zoomBy(0.8f)));
         tools.addView(Ui.icon(this, "plus", "원본 PDF 확대", Ui.WHITE, Ui.INK, () -> originalPdf.zoomBy(1.25f)));
-        sheet.addView(tools);
+        if (focus) {
+            pdfFit = Ui.icon(this, "fit", "한쪽 또는 너비에 맞추기", Ui.WHITE, Ui.BLUE, () -> {
+                originalPdf.toggleFitPage();
+                updateWorksheet();
+            });
+            tools.addView(pdfFit);
+            // Equal width controls fit compact phones as well as landscape tablets.
+            for (int i = 0; i < tools.getChildCount(); i++) {
+                View control = tools.getChildAt(i);
+                control.setLayoutParams(new LinearLayout.LayoutParams(0, dp(48), 1));
+            }
+        } else pdfFit = null;
+        // Keep the seven tools grouped instead of stretching them across a large tablet.
+        FrameLayout container = new FrameLayout(this);
+        container.setBackgroundColor(Ui.WHITE);
+        int screen = getResources().getConfiguration().screenWidthDp;
+        container.addView(tools, new FrameLayout.LayoutParams(
+                focus && screen >= 600 ? dp(448) : -1, -2, Gravity.CENTER));
+        LinearLayout bar = Ui.column(this);
+        bar.addView(container);
+        return bar;
     }
 
     private void setPdfTool(OriginalPdfView.Tool tool) {
@@ -954,6 +1146,12 @@ public final class MainActivity extends Activity {
                 enable(pdfPen, ready);
                 enable(pdfFinger, ready);
                 enable(pdfEraser, ready);
+                if (pdfFit != null) {
+                    paintTool(pdfFit, originalPdf.isFitPage());
+                    enable(pdfFit, ready);
+                    pdfFit.setContentDescription(originalPdf.isFitPage()
+                            ? "너비에 맞추기" : "한쪽에 맞추기");
+                }
             }
             showLessonStatus(pdfError, pdfLoading, "원본 PDF 여는 중",
                     () -> fetchOriginalPdf(lesson, sheetGeneration));
@@ -1188,16 +1386,17 @@ public final class MainActivity extends Activity {
     private void audioFailed(String error) {
         audioError = error;
         updateAudio();
+        if (pdfFocus && focusClean) toast(error);
     }
 
     private void updateAudio() {
         if (dialogue == null || lesson == null || audio == null) return;
-        updateTrack(dialogue, Lesson.Kind.DIALOGUE, "자연 대화");
-        updateTrack(shadow, Lesson.Kind.SHADOW, "느린 쉐도잉");
+        updateTrack(dialogue, Lesson.Kind.DIALOGUE, pdfFocus ? "대화" : "자연 대화");
+        updateTrack(shadow, Lesson.Kind.SHADOW, pdfFocus ? "쉐도잉" : "느린 쉐도잉");
         boolean loading = track != null && !audio.ready() && audioError == null;
         show(audioStatus, loading || audioError != null);
         audioStatus.setText(audioError != null ? audioError : loading ? "음원 여는 중…" : "");
-        show(transport, audio.ready());
+        show(transport, audio.ready() && (!pdfFocus || focusAudioExpanded));
         updatePosition();
     }
 
@@ -1225,14 +1424,52 @@ public final class MainActivity extends Activity {
         return String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60);
     }
 
+    private void applyStudyWindowMode() {
+        boolean immerse = lesson != null && pdfMode && pdfFocus;
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                if (immerse) {
+                    controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    controller.hide(WindowInsets.Type.systemBars());
+                } else {
+                    controller.show(WindowInsets.Type.systemBars());
+                    controller.setSystemBarsAppearance(
+                            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                }
+            }
+        } else {
+            int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            if (immerse) flags |= View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
+            getWindow().getDecorView().setSystemUiVisibility(flags);
+        }
+    }
+
     private LinearLayout root(int background) {
         LinearLayout result = Ui.column(this);
         result.setBackgroundColor(background);
         result.setOnApplyWindowInsetsListener((view, insets) -> {
             if (android.os.Build.VERSION.SDK_INT >= 30) {
-                Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                Insets bars = pdfFocus ? Insets.NONE : insets.getInsets(WindowInsets.Type.systemBars());
+                Insets cutout = insets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout());
                 Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
-                view.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, keyboard.bottom));
+                view.setPadding(Math.max(bars.left, cutout.left), Math.max(bars.top, cutout.top),
+                        Math.max(bars.right, cutout.right),
+                        Math.max(Math.max(bars.bottom, cutout.bottom), keyboard.bottom));
+            } else if (pdfFocus) {
+                // Immersive content may extend under hidden system bars, never under a cutout.
+                android.view.DisplayCutout cutout = android.os.Build.VERSION.SDK_INT >= 28
+                        ? insets.getDisplayCutout() : null;
+                if (android.os.Build.VERSION.SDK_INT >= 28 && cutout != null) {
+                    view.setPadding(cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
+                            cutout.getSafeInsetRight(), cutout.getSafeInsetBottom());
+                } else view.setPadding(0, 0, 0, 0);
             } else {
                 view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                         insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
@@ -1242,6 +1479,7 @@ public final class MainActivity extends Activity {
         result.setFocusableInTouchMode(true);
         setContentView(result);
         updateBack();
+        applyStudyWindowMode();
         result.requestApplyInsets();
         return result;
     }

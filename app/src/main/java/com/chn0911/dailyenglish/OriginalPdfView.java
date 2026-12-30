@@ -85,6 +85,8 @@ final class OriginalPdfView extends View {
     private float previousX;
     private float previousY;
     private float zoom = 1f;
+    private boolean focusMode;
+    private boolean fitPage = true;
     private float offsetX;
     private float offsetY;
     private int page;
@@ -132,6 +134,25 @@ final class OriginalPdfView extends View {
 
     void setTool(Tool tool) {
         this.tool = tool;
+    }
+
+    void setFocusMode(boolean enabled) {
+        if (focusMode == enabled) return;
+        finishInk(true);
+        focusMode = enabled;
+        layoutPage();
+        invalidate();
+    }
+
+    boolean isFitPage() { return fitPage; }
+
+    void toggleFitPage() {
+        if (bitmap == null || loading) return;
+        fitPage = !fitPage;
+        zoom = 1f;
+        offsetX = offsetY = 0f;
+        layoutPage();
+        invalidate();
     }
 
     void zoomBy(float factor) {
@@ -232,9 +253,12 @@ final class OriginalPdfView extends View {
 
     private void layoutPage() {
         if (bitmap == null) return;
-        float gutter = Ui.dp(this, 10);
+        float gutter = Ui.dp(this, focusMode ? 4 : 10);
         float availableWidth = Math.max(1f, getWidth() - gutter * 2);
-        float width = Math.min(availableWidth, Ui.dp(this, 850)) * zoom;
+        float width = PdfViewport.pageWidth(getWidth(), getHeight(), gutter,
+                (float) bitmap.getHeight() / bitmap.getWidth(),
+                focusMode ? Float.MAX_VALUE : Ui.dp(this, 850),
+                focusMode && fitPage, zoom);
         float height = width * bitmap.getHeight() / bitmap.getWidth();
         float horizontalRange = Math.max(0, (width - availableWidth) / 2);
         offsetX = clamp(offsetX, -horizontalRange, horizontalRange);

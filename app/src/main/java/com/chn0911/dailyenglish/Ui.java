@@ -184,6 +184,28 @@ final class Ui {
                     line(canvas, 4, 12, 20, 12);
                     break;
                 }
+                case "expand": {
+                    line(canvas, 9, 9, 3, 3, 3, 8);
+                    line(canvas, 3, 3, 8, 3);
+                    line(canvas, 15, 15, 21, 21, 21, 16);
+                    line(canvas, 21, 21, 16, 21);
+                    break;
+                }
+                case "collapse": {
+                    line(canvas, 3, 3, 9, 9, 9, 4);
+                    line(canvas, 9, 9, 4, 9);
+                    line(canvas, 21, 21, 15, 15, 15, 20);
+                    line(canvas, 15, 15, 20, 15);
+                    break;
+                }
+                case "fit": {
+                    line(canvas, 3, 8, 3, 3, 8, 3);
+                    line(canvas, 16, 3, 21, 3, 21, 8);
+                    line(canvas, 21, 16, 21, 21, 16, 21);
+                    line(canvas, 8, 21, 3, 21, 3, 16);
+                    line(canvas, 9, 7, 15, 7, 15, 17, 9, 17, 9, 7);
+                    break;
+                }
                 case "minus": line(canvas, 6, 12, 18, 12); break;
                 case "plus": {
                     line(canvas, 6, 12, 18, 12);
