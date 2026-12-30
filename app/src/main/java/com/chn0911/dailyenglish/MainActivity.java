@@ -66,6 +66,19 @@ public final class MainActivity extends Activity {
 
     private Lesson lesson;
     private WorksheetView worksheet;
+    private OriginalPdfView originalPdf;
+    private boolean pdfMode;
+    private boolean textRequested;
+    private boolean pdfRequested;
+    private int pdfPage;
+    private int pdfRequestedPage;
+    private int pdfTotal;
+    private boolean pdfLoading;
+    private boolean pdfUndoable;
+    private String pdfError;
+    private OriginalPdfView.Tool pdfTool = OriginalPdfView.Tool.PEN;
+    private View pdfPen, pdfFinger, pdfEraser, pdfUndo;
+
     private StudyContent content;
     private int step;
     private boolean lessonLoading;
@@ -154,6 +167,7 @@ public final class MainActivity extends Activity {
         unregisterBack();
         main.removeCallbacksAndMessages(null);
         audio.release();
+        if (originalPdf != null) originalPdf.close();
         super.onDestroy();
     }
 
@@ -164,14 +178,15 @@ public final class MainActivity extends Activity {
         if (lesson != null) {
             state.putInt("day", lesson.number);
             state.putString("part", content != null ? content.sections.get(step).part.name() : pendingPart);
-            state.putInt("scroll", content != null ? worksheet.getScrollY() : pendingScroll);
+            state.putInt("scroll", content != null && !pdfMode ? worksheet.getScrollY() :
+                    progress.getInt("scroll/" + lesson.dayKey(), pendingScroll));
         }
     }
 
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
         if (lesson == null) showHome();
-        else showWorksheet();
+        else { saveReadingPosition(); showWorksheet(); }
     }
 
     @Override public void onBackPressed() {
@@ -518,7 +533,17 @@ public final class MainActivity extends Activity {
         lesson = item;
         content = null;
         step = 0;
-        lessonLoading = true;
+        lessonLoading = false;
+        textRequested = false;
+        pdfRequested = false;
+        pdfMode = progress.getBoolean("mode/originalPdf", false);
+        pdfPage = Math.max(0, progress.getInt("page/" + item.id, 0));
+        pdfRequestedPage = pdfPage;
+        pdfTotal = 0;
+        pdfLoading = false;
+        pdfUndoable = false;
+        pdfError = null;
+        pdfTool = OriginalPdfView.Tool.PEN;
         scriptLoading = false;
         saved = repository.isSaved(item);
         lessonError = null;
@@ -528,11 +553,84 @@ public final class MainActivity extends Activity {
         pendingScroll = restoredPart != null ? restoredScroll : progress.getInt("scroll/" + item.dayKey(), 0);
         int generation = ++sheetGeneration;
         worksheet = new WorksheetView(this, item, progress, () -> toast("필기를 저장하지 못했습니다."));
+        originalPdf = new OriginalPdfView(this, item, new OriginalPdfView.Listener() {
+            @Override public void pageChanged(int index, int count, boolean loading) {
+                if (sheetGeneration != generation) return;
+                pdfLoading = loading;
+                if (loading) pdfRequestedPage = index;
+                if (!loading && count > 0) {
+                    pdfPage = index;
+                    pdfTotal = count;
+                    progress.edit().putInt("page/" + item.id, index).apply();
+                }
+                updateWorksheet();
+            }
+
+            @Override public void inkChanged(boolean canUndo) {
+                if (sheetGeneration != generation) return;
+                pdfUndoable = canUndo;
+                updateWorksheet();
+            }
+
+            @Override public void failed(String message) {
+                if (sheetGeneration != generation) return;
+                pdfLoading = false;
+                pdfError = message;
+                updateWorksheet();
+            }
+
+            @Override public void inkFailed(String message) {
+                if (sheetGeneration == generation) toast(message);
+            }
+        });
         showWorksheet();
-        fetchWorksheet(item, generation);
+        requestActiveMode();
+    }
+
+    private void requestActiveMode() {
+        if (pdfMode) {
+            if (!pdfRequested) fetchOriginalPdf(lesson, sheetGeneration);
+        } else if (!textRequested) {
+            fetchWorksheet(lesson, sheetGeneration);
+        }
+    }
+
+    private void switchMode(boolean original) {
+        if (pdfMode == original) return;
+        saveReadingPosition();
+        if (getCurrentFocus() instanceof EditText) {
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(
+                    getCurrentFocus().getWindowToken(), 0);
+            getCurrentFocus().clearFocus();
+        }
+        pdfMode = original;
+        progress.edit().putBoolean("mode/originalPdf", original).apply();
+        showWorksheet();
+        if (!original && content != null) {
+            int restore = progress.getInt("scroll/" + lesson.dayKey(), 0);
+            WorksheetView current = worksheet;
+            current.post(() -> { if (worksheet == current && !pdfMode) current.scrollTo(0, restore); });
+        }
+        requestActiveMode();
+    }
+
+    private void fetchOriginalPdf(Lesson item, int generation) {
+        pdfRequested = true;
+        pdfLoading = true;
+        pdfError = null;
+        updateWorksheet();
+        run(GitHubRepository.FILES, () -> repository.open(item, Lesson.Kind.PDF), file -> {
+            if (sheetGeneration == generation && originalPdf != null) originalPdf.open(file, pdfRequestedPage);
+        }, error -> {
+            if (sheetGeneration != generation) return;
+            pdfLoading = false;
+            pdfError = message(error, "원본 PDF를 불러올 수 없습니다.");
+            updateWorksheet();
+        });
     }
 
     private void fetchWorksheet(Lesson item, int generation) {
+        textRequested = true;
         lessonLoading = true;
         lessonError = null;
         updateWorksheet();
@@ -586,7 +684,8 @@ public final class MainActivity extends Activity {
     }
 
     private void saveReadingPosition() {
-        if (lesson != null && content != null && worksheet != null) {
+        if (lesson != null && pdfMode && originalPdf != null) { originalPdf.flushInk(); }
+        if (lesson != null && !pdfMode && content != null && worksheet != null) {
             progress.edit().putInt("scroll/" + lesson.dayKey(), worksheet.getScrollY()).apply();
         }
     }
@@ -598,6 +697,8 @@ public final class MainActivity extends Activity {
         track = null;
         audioError = null;
         audio.release();
+        if (originalPdf != null) originalPdf.close();
+        originalPdf = null;
         worksheet = null;
         lesson = null;
         content = null;
@@ -649,16 +750,25 @@ public final class MainActivity extends Activity {
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         if (!wide) top.addView(Ui.button(this, "자료", Ui.WASH, Ui.BLUE, this::showStudyActions));
         root.addView(top);
+        LinearLayout modes = Ui.row(this);
+        Ui.pad(modes, wide ? 16 : 10, 4, wide ? 16 : 10, 6);
+        modes.addView(modeButton("단계별 학습", !pdfMode, false), new LinearLayout.LayoutParams(0, -2, 1));
+        Ui.gap(modes, 6);
+        modes.addView(modeButton("원본 PDF", pdfMode, true), new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(modes);
 
         LinearLayout area = Ui.row(this);
         area.setGravity(Gravity.TOP);
         root.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout sheet = Ui.column(this);
         area.addView(sheet, new LinearLayout.LayoutParams(0, -1, 1));
+        if (pdfMode) addPdfTools(sheet);
+        else pdfPen = pdfFinger = pdfEraser = pdfUndo = null;
         FrameLayout viewport = new FrameLayout(this);
         sheet.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
-        if (worksheet.getParent() instanceof ViewGroup) ((ViewGroup) worksheet.getParent()).removeView(worksheet);
-        viewport.addView(worksheet, new FrameLayout.LayoutParams(-1, -1));
+        View active = pdfMode ? originalPdf : worksheet;
+        if (active.getParent() instanceof ViewGroup) ((ViewGroup) active.getParent()).removeView(active);
+        viewport.addView(active, new FrameLayout.LayoutParams(-1, -1));
         FrameLayout status = new FrameLayout(this);
         FrameLayout.LayoutParams statusLayout = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
         statusLayout.setMargins(dp(20), 0, dp(20), 0);
@@ -669,9 +779,10 @@ public final class MainActivity extends Activity {
         nav.setGravity(Gravity.CENTER);
         nav.setBackgroundColor(Ui.WHITE);
         Ui.pad(nav, 7, 2, 7, 2);
-        previous = Ui.icon(this, "left", "이전 학습 단계", Ui.WHITE, Ui.BLUE, () -> renderStep(step - 1, 0));
-        pages = Ui.button(this, "", Ui.WHITE, Ui.BLUE, this::chooseStep);
-        next = Ui.button(this, "다음 단계", Ui.WASH, Ui.BLUE, this::nextStep);
+        previous = Ui.icon(this, "left", pdfMode ? "이전 페이지" : "이전 학습 단계", Ui.WHITE, Ui.BLUE,
+                () -> { if (pdfMode) originalPdf.go(-1); else renderStep(step - 1, 0); });
+        pages = Ui.button(this, "", Ui.WHITE, Ui.BLUE, this::chooseLocation);
+        next = Ui.button(this, pdfMode ? "다음 쪽" : "다음 단계", Ui.WASH, Ui.BLUE, this::nextLocation);
         nav.addView(previous);
         nav.addView(pages, new LinearLayout.LayoutParams(0, -2, 1));
         nav.addView(next);
@@ -739,7 +850,7 @@ public final class MainActivity extends Activity {
             panel.addView(saveButton);
             Ui.gap(panel, 16);
             panel.addView(completeButton);
-            if (legacyInk().length != 0) {
+            if (!pdfMode && legacyInk().length != 0) {
                 Ui.gap(panel, 8);
                 panel.addView(Ui.button(this, "이전 교재 필기", Ui.WHITE, Ui.INK, this::showLegacyInk));
             }
@@ -747,6 +858,64 @@ public final class MainActivity extends Activity {
         updateWorksheet();
         updateAudio();
         updateActions();
+    }
+
+    private TextView modeButton(String title, boolean selected, boolean original) {
+        TextView button = Ui.button(this, title, selected ? Ui.BLUE : Ui.WASH,
+                selected ? Ui.WHITE : Ui.BLUE, () -> switchMode(original));
+        button.setSelected(selected);
+        button.setContentDescription(title + (selected ? ", 선택됨" : ""));
+        return button;
+    }
+
+    private void addPdfTools(LinearLayout sheet) {
+        LinearLayout tools = Ui.row(this);
+        tools.setGravity(Gravity.CENTER);
+        tools.setBackgroundColor(Ui.WHITE);
+        pdfPen = Ui.icon(this, "pen", "S펜 필기, 손가락으로 이동", Ui.WHITE, Ui.BLUE,
+                () -> setPdfTool(OriginalPdfView.Tool.PEN));
+        pdfFinger = Ui.icon(this, "finger", "손가락 필기", Ui.WHITE, Ui.BLUE,
+                () -> setPdfTool(OriginalPdfView.Tool.FINGER));
+        pdfEraser = Ui.icon(this, "erase", "획 지우개", Ui.WHITE, Ui.BLUE,
+                () -> setPdfTool(OriginalPdfView.Tool.ERASER));
+        pdfUndo = Ui.icon(this, "undo", "필기 실행 취소", Ui.WHITE, Ui.BLUE, () -> originalPdf.undo());
+        tools.addView(pdfPen);
+        tools.addView(pdfFinger);
+        tools.addView(pdfEraser);
+        tools.addView(pdfUndo);
+        tools.addView(Ui.icon(this, "minus", "원본 PDF 축소", Ui.WHITE, Ui.INK, () -> originalPdf.zoomBy(0.8f)));
+        tools.addView(Ui.icon(this, "plus", "원본 PDF 확대", Ui.WHITE, Ui.INK, () -> originalPdf.zoomBy(1.25f)));
+        sheet.addView(tools);
+    }
+
+    private void setPdfTool(OriginalPdfView.Tool tool) {
+        pdfTool = tool;
+        originalPdf.setTool(tool);
+        updateWorksheet();
+    }
+
+    private void paintTool(View view, boolean selected) {
+        view.setSelected(selected);
+        view.setBackground(Ui.touch(this, selected ? Ui.WASH : Ui.WHITE, 12, 0));
+    }
+
+    private void chooseLocation() {
+        if (!pdfMode) { chooseStep(); return; }
+        if (pdfLoading || pdfTotal <= 0 || pdfError != null) return;
+        String[] titles = new String[pdfTotal];
+        for (int i = 0; i < pdfTotal; i++) titles[i] = (i + 1) + "쪽";
+        new AlertDialog.Builder(this).setTitle("원본 PDF 페이지")
+                .setSingleChoiceItems(titles, pdfPage, (dialog, index) -> {
+                    dialog.dismiss();
+                    originalPdf.goTo(index);
+                }).setNegativeButton("닫기", null).show();
+    }
+
+    private void nextLocation() {
+        if (!pdfMode) { nextStep(); return; }
+        if (pdfLoading || pdfTotal <= 0 || pdfError != null) return;
+        if (pdfPage + 1 < pdfTotal) originalPdf.go(1);
+        else finishDay();
     }
 
     private void chooseStep() {
@@ -768,6 +937,28 @@ public final class MainActivity extends Activity {
 
     private void updateWorksheet() {
         if (pages == null || lesson == null) return;
+        if (pdfMode) {
+            boolean ready = !pdfLoading && pdfTotal > 0 && pdfError == null;
+            pages.setText(pdfTotal > 0 ? (pdfPage + 1) + " / " + pdfTotal + "쪽" : "원본 PDF");
+            pages.setContentDescription(ready ? "페이지 선택, " + (pdfPage + 1) + " / " + pdfTotal : "원본 PDF");
+            enable(pages, ready);
+            enable(previous, ready && pdfPage > 0);
+            enable(next, ready);
+            next.setText(ready && pdfPage + 1 == pdfTotal
+                    ? (followingLesson() != null ? "다음 Day" : "Day 마치기") : "다음 쪽");
+            if (pdfUndo != null) {
+                enable(pdfUndo, ready && pdfUndoable);
+                paintTool(pdfPen, pdfTool == OriginalPdfView.Tool.PEN);
+                paintTool(pdfFinger, pdfTool == OriginalPdfView.Tool.FINGER);
+                paintTool(pdfEraser, pdfTool == OriginalPdfView.Tool.ERASER);
+                enable(pdfPen, ready);
+                enable(pdfFinger, ready);
+                enable(pdfEraser, ready);
+            }
+            showLessonStatus(pdfError, pdfLoading, "원본 PDF 여는 중",
+                    () -> fetchOriginalPdf(lesson, sheetGeneration));
+            return;
+        }
         boolean ready = !lessonLoading && content != null;
         pages.setText(ready ? content.sections.get(step).part.label : "학습 단계");
         pages.setContentDescription(ready ? "학습 단계 선택, " + (step + 1) + " / " + content.sections.size()
@@ -777,23 +968,28 @@ public final class MainActivity extends Activity {
         enable(next, ready);
         boolean atEnd = ready && step + 1 == content.sections.size();
         next.setText(atEnd ? (followingLesson() != null ? "다음 Day" : "Day 마치기") : "다음 단계");
+        showLessonStatus(lessonError, lessonLoading, "학습지 여는 중",
+                () -> fetchWorksheet(lesson, sheetGeneration));
+    }
+
+    private void showLessonStatus(String error, boolean loading, String loadingLabel, Runnable retry) {
         FrameLayout status = (FrameLayout) sheetStatus;
         status.removeAllViews();
-        if (lessonError != null) {
+        if (error != null) {
             LinearLayout card = Ui.column(this);
             Ui.pad(card, 16, 12, 16, 12);
             card.setBackground(Ui.rounded(this, Ui.WHITE, 16, Ui.OUTLINE));
-            TextView text = Ui.text(this, lessonError, 15, Ui.INK, false);
+            TextView text = Ui.text(this, error, 15, Ui.INK, false);
             text.setGravity(Gravity.CENTER);
             card.addView(text);
             Ui.gap(card, 8);
             card.addView(Ui.button(this, "다시 시도", Ui.WASH, Ui.BLUE,
-                    () -> fetchWorksheet(lesson, sheetGeneration)));
+                    retry));
             status.addView(card, new FrameLayout.LayoutParams(-1, -2));
-        } else if (lessonLoading) {
-            ProgressBar loading = new ProgressBar(this);
-            loading.setContentDescription("학습지 여는 중");
-            status.addView(loading, new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
+        } else if (loading) {
+            ProgressBar spinner = new ProgressBar(this);
+            spinner.setContentDescription(loadingLabel);
+            status.addView(spinner, new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
         }
     }
 
@@ -847,7 +1043,7 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             toggleComplete();
         }));
-        if (legacyInk().length != 0) {
+        if (!pdfMode && legacyInk().length != 0) {
             Ui.gap(menu, 7);
             menu.addView(Ui.button(this, "이전 교재 필기", Ui.WHITE, Ui.INK, () -> {
                 dialog.dismiss();
