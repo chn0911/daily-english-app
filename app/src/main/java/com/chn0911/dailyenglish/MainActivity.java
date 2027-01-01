@@ -53,7 +53,8 @@ public final class MainActivity extends Activity {
     private GitHubRepository.Catalog catalog = new GitHubRepository.Catalog(Collections.emptyList(), "", 0);
     private boolean archive;
     private boolean notebook;
-    private java.time.LocalDate archiveDate;
+    private String archiveQuery = "";
+    private int archiveLimit = 40;
     private FavoriteStore favorites;
     private FavoriteStore.Entry openFavorite;
     private final java.util.EnumMap<Lesson.Kind, AudioTiming> cues = new java.util.EnumMap<>(Lesson.Kind.class);
@@ -96,6 +97,8 @@ public final class MainActivity extends Activity {
     private View focusHeader, focusToolbar, focusPanel, focusRestore;
     private TextView focusToolsToggle, focusAudioToggle;
     private View pdfFit;
+    private View normalPdfToolbar;
+    private TextView normalPdfToolsToggle;
     private boolean textRequested;
     private boolean pdfRequested;
     private int pdfPage;
@@ -238,6 +241,12 @@ public final class MainActivity extends Activity {
     }
 
     private void goBack() {
+        if (lesson == null && (archive || notebook) && getCurrentFocus() instanceof EditText) {
+            View focused = getCurrentFocus();
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(focused.getWindowToken(), 0);
+            focused.clearFocus();
+            return;
+        }
         if (lesson != null && pdfFocus && focusClean) toggleFocusClean();
         else if (lesson != null && pdfFocus) togglePdfFocus();
         else if (lesson != null) leaveWorksheet();
@@ -382,7 +391,8 @@ public final class MainActivity extends Activity {
     private void chooseArchive(boolean open) {
         archive = open;
         notebook = false;
-        archiveDate = null;
+        archiveQuery = "";
+        archiveLimit = 40;
         homeScroll = 0;
         homeView = null;
         showHome();
@@ -429,12 +439,12 @@ public final class MainActivity extends Activity {
             list.removeAllViews();
             String q=query.trim().toLowerCase(Locale.ROOT);
             for(FavoriteStore.Entry entry:favorites.list()){
-                if(!q.isEmpty() && !(entry.english+" "+entry.korean+" Day "+entry.day+" "+entry.topic).toLowerCase(Locale.ROOT).contains(q))continue;
+                if(!q.isEmpty() && !(entry.english+" "+entry.korean+" Day "+entry.day+" Day "+String.format(Locale.ROOT,"%03d",entry.day)+" "+entry.topic).toLowerCase(Locale.ROOT).contains(q))continue;
                 LinearLayout card=Ui.column(this);
                 card.setBackground(Ui.rounded(this,Ui.WHITE,18,Ui.OUTLINE));
                 Ui.pad(card,16,14,16,13);
                 LinearLayout top=Ui.row(this);
-                top.addView(Ui.text(this,"DAY "+String.format(Locale.ROOT,"%03d",entry.day),12,Ui.BLUE,true),new LinearLayout.LayoutParams(0,-2,1));
+                top.addView(Ui.text(this,"Day "+String.format(Locale.ROOT,"%03d",entry.day),12,Ui.BLUE,true),new LinearLayout.LayoutParams(0,-2,1));
                 top.addView(Ui.icon(this,"bookmark-fill","문장 모음에서 삭제",Ui.WASH,Ui.BLUE,()->{
                     favorites.remove(entry.key);
                     showHome();
@@ -487,7 +497,7 @@ public final class MainActivity extends Activity {
         menu.addView(Ui.button(this,"모든 학습 완료 표시 초기화",Ui.PAPER,Ui.INK,()->{dialog.dismiss();resetCompletions();}));
         Ui.gap(menu,6);
         menu.addView(Ui.text(this,"완료 표시만 초기화합니다. 필기, 저장한 문장, 입력한 답과 파일은 삭제하지 않습니다.",13,Ui.MUTED,false));
-        Ui.gap(menu,16);menu.addView(Ui.text(this,"데일리 영어  ·  1.3.0",12,Ui.MUTED,true));
+        Ui.gap(menu,16);menu.addView(Ui.text(this,"데일리 영어  ·  1.3.1",12,Ui.MUTED,true));
         dialog.show();
     }
 
@@ -572,12 +582,15 @@ public final class MainActivity extends Activity {
         playCue(index,repeat);
     }
     private void playCue(int index,boolean repeat){
+        playCue(index,repeat,false);
+    }
+    private void playCue(int index,boolean repeat,boolean revealCue){
         AudioTiming timing=cues.get(track);
         if(timing==null||index<0||index>=timing.cues.size()){toast("이 문장 구간이 아직 준비되지 않았어요.");return;}
         AudioTiming.Cue cue=timing.cues.get(index);
         audio.setRepeatAll(false);
         if(!audio.playRange(cue.startMs,cue.endMs,repeat))toast("문장을 재생할 수 없습니다.");
-        if(!pdfMode&&worksheet!=null)worksheet.highlight(partFor(track),index,true,true);
+        if(!pdfMode&&worksheet!=null)worksheet.highlight(partFor(track),index,true,revealCue&&followAudio);
         updateAudio();
     }
     private void skipSentence(int delta) {
@@ -585,7 +598,7 @@ public final class MainActivity extends Activity {
         if(timing==null){if(audio.ready())audio.seek(audio.position()+delta*5000);return;}
         int index=timing.indexAt(audio.position());
         int target=Math.max(0,Math.min(timing.cues.size()-1,index+delta));
-        playCue(target,audio.rangeRepeating());
+        playCue(target,audio.rangeRepeating(),true);
     }
     private void chooseLoop(){
         if(!audio.ready()){toast("먼저 음원을 재생해 주세요.");return;}
@@ -637,7 +650,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showEmpty(LinearLayout body) {
-        body.addView(Ui.heading(this, "Day 1부터 시작하기", 29, Ui.INK));
+        body.addView(Ui.heading(this, "Day 001부터 시작하기", 29, Ui.INK));
         Ui.gap(body, 10);
         String empty = syncing ? "GitHub에서 학습 자료를 확인하는 중입니다."
                 : connected ? "올라온 학습 자료가 없습니다." : "GitHub를 연결해 학습 자료를 불러오세요.";
@@ -660,7 +673,7 @@ public final class MainActivity extends Activity {
                 new int[]{Ui.DEEP, 0xff2962d2});
         backdrop.setCornerRadius(dp(23));
         hero.setBackground(backdrop);
-        Ui.pad(hero, 24, 23, 24, 23);
+        Ui.pad(hero, 20, 17, 20, 17);
         hero.addView(Ui.text(this, "MY LEARNING   ·   " + items.size() + "개 중 " + done + "개 완료", 13, 0xffdce9ff, true));
         Ui.gap(hero, 9);
         ProgressBar progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -676,34 +689,29 @@ public final class MainActivity extends Activity {
             hero.addView(Ui.button(this, "전체 Day 다시 보기", Ui.WHITE, Ui.BLUE, () -> chooseArchive(true)));
         } else {
             Lesson upcoming = firstIncomplete;
-            TextView day = Ui.heading(this, upcoming.label(), 42, Ui.WHITE);
+            TextView day = Ui.heading(this, upcoming.label(), 36, Ui.WHITE);
             day.setTextLocale(Locale.ENGLISH);
             hero.addView(day);
             Ui.gap(hero, 3);
             TextView topic = Ui.text(this, upcoming.title, 21, Ui.WHITE, true);
             topic.setTextLocale(Locale.ENGLISH);
             hero.addView(topic);
-            Ui.gap(hero, 18);
+            Ui.gap(hero, 12);
             hero.addView(Ui.button(this, started(upcoming) ? upcoming.label() + " 이어서 학습"
                     : upcoming.label() + " 시작하기", Ui.WHITE, Ui.BLUE, () -> openLesson(upcoming)));
         }
         body.addView(hero);
-        java.time.LocalDate latest = items.get(items.size()-1).date;
-        List<Lesson> today = new ArrayList<>();
-        for (Lesson item : items) if (item.date.equals(latest)) today.add(item);
         Ui.gap(body, 18);
-        LinearLayout latestCard = Ui.column(this);
-        latestCard.setBackground(Ui.rounded(this, Ui.WHITE, 20, Ui.OUTLINE));
-        Ui.pad(latestCard, 17, 17, 17, 17);
-        latestCard.addView(Ui.text(this, "NEW · 최신 교재", 12, Ui.BLUE, true));
-        Ui.gap(latestCard, 4);
-        latestCard.addView(Ui.heading(this, latest.toString(), 23, Ui.INK));
-        latestCard.addView(Ui.text(this, today.size()+"개 실생활 회화 · 원하는 주제부터 시작", 13, Ui.MUTED, false));
-        Ui.gap(latestCard, 10);
-        latestCard.addView(Ui.button(this,"최신 교재 열기",Ui.WASH,Ui.BLUE,()->{
-            archive=true; notebook=false; archiveDate=latest; homeScroll=0; homeView=null; showHome();
-        }));
-        body.addView(latestCard);
+        LinearLayout libraryCard = Ui.column(this);
+        libraryCard.setBackground(Ui.rounded(this, Ui.WHITE, 20, Ui.OUTLINE));
+        Ui.pad(libraryCard, 17, 17, 17, 17);
+        libraryCard.addView(Ui.text(this, "LIBRARY · 전체 교재", 12, Ui.BLUE, true));
+        Ui.gap(libraryCard, 4);
+        libraryCard.addView(Ui.heading(this, items.get(0).label() + " – " + items.get(items.size()-1).label(), 23, Ui.INK));
+        libraryCard.addView(Ui.text(this, "Day 번호 또는 영어·한국어 주제로 원하는 교재 찾기", 13, Ui.MUTED, false));
+        Ui.gap(libraryCard, 10);
+        libraryCard.addView(Ui.button(this, "전체 교재 검색", Ui.WASH, Ui.BLUE, () -> chooseArchive(true)));
+        body.addView(libraryCard);
 
         List<Lesson> sequence = new ArrayList<>();
         int last = firstIncomplete == null ? items.size() : items.indexOf(firstIncomplete);
@@ -721,83 +729,144 @@ public final class MainActivity extends Activity {
     }
 
     private View lessonCard(Lesson item) {
-        LinearLayout card = Ui.row(this);
-        card.setMinimumHeight(dp(86));
-        Ui.pad(card, 14, 12, 14, 12);
+        LinearLayout card = Ui.column(this);
+        Ui.pad(card, 12, 10, 12, 12);
         boolean done = completed(item);
         card.setBackground(Ui.touch(this, done ? DONE_BG : Ui.WHITE, 17, done ? DONE_EDGE : Ui.OUTLINE));
         card.setOnClickListener(clicked -> openLesson(item));
         Ui.Accessibility.button(card);
 
-        TextView number = Ui.text(this, done ? "✓  " + item.label() : item.label(), 14, done ? Ui.GREEN : Ui.BLUE, true);
+        LinearLayout top = Ui.row(this);
+        TextView number = Ui.text(this, item.label(), 13, done ? Ui.GREEN : Ui.BLUE, true);
         number.setTextLocale(Locale.ENGLISH);
         number.setGravity(Gravity.CENTER);
-        number.setBackground(Ui.rounded(this, done ? 0xffc6e4d2 : Ui.WASH, 12, 0));
-        Ui.pad(number, 9, 4, 9, 4);
-        number.setMinHeight(dp(48));
-        card.addView(number);
-        Ui.gap(card, 12);
-        LinearLayout details = Ui.column(this);
-        TextView title = Ui.text(this, item.title, 17, Ui.INK, true);
+        number.setBackground(Ui.rounded(this, done ? 0xffc6e4d2 : Ui.WASH, 10, 0));
+        Ui.pad(number, 8, 3, 8, 3);
+        number.setMinHeight(dp(32));
+        top.addView(number);
+        Ui.gap(top, 8);
+        String meta = done ? "학습 완료" : started(item) ? "학습 중" : "미학습";
+        if (repository.isSaved(item)) meta += " · 저장됨";
+        TextView status = Ui.text(this, meta, 11, done ? Ui.GREEN : Ui.MUTED, true);
+        status.setMaxLines(1);
+        status.setEllipsize(TextUtils.TruncateAt.END);
+        top.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView completion = Ui.button(this, done ? "완료 취소" : "✓ 완료 표시",
+                done ? 0xffe0eee5 : Ui.PAPER, done ? Ui.GREEN : Ui.MUTED, () -> {
+                    setCompleted(item, !completed(item));
+                    if (archive && card.getParent() instanceof LinearLayout) {
+                        // Refresh only this row: retain the live search field, scroll and expanded limit.
+                        LinearLayout parent = (LinearLayout) card.getParent();
+                        int index = parent.indexOfChild(card);
+                        ViewGroup.LayoutParams layout = card.getLayoutParams();
+                        parent.removeView(card);
+                        parent.addView(lessonCard(item), index, layout);
+                    } else showHome();
+                });
+        completion.setTextSize(12);
+        completion.setMinHeight(dp(40));
+        Ui.pad(completion, 8, 0, 8, 0);
+        completion.setContentDescription(item.label() + (done ? " 완료 표시 취소" : " 학습 완료 표시"));
+        top.addView(completion, new LinearLayout.LayoutParams(-2, dp(40)));
+        card.addView(top);
+        Ui.gap(card, 5);
+        TextView title = Ui.text(this, item.title, 16, Ui.INK, true);
         title.setTextLocale(Locale.ENGLISH);
-        details.addView(title);
-        String meta = done ? "✓ 학습 완료" : started(item) ? "학습 중" : "학습 시작";
-        if (repository.isSaved(item)) meta += "  ·  오프라인 저장됨";
-        Ui.gap(details, 3);
-        details.addView(Ui.text(this, meta, 12, done ? Ui.GREEN : Ui.MUTED, true));
-        card.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
-        View arrow = Ui.icon(this, "right", "", Color.TRANSPARENT, Ui.BLUE, () -> {});
-        arrow.setOnClickListener(null);
-        arrow.setClickable(false);
-        arrow.setFocusable(false);
-        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        card.addView(arrow, new LinearLayout.LayoutParams(dp(24), dp(36)));
+        card.addView(title);
+        if (!item.koreanTitle.isEmpty()) {
+            Ui.gap(card, 3);
+            TextView korean = Ui.text(this, item.koreanTitle, 13, Ui.MUTED, false);
+            korean.setMaxLines(2);
+            korean.setEllipsize(TextUtils.TruncateAt.END);
+            card.addView(korean);
+        }
         return card;
     }
 
     private void showArchive(LinearLayout body, List<Lesson> items, boolean columns) {
-        TextView heading = Ui.heading(this, "교재 라이브러리", 28, Ui.INK);
+        TextView heading = Ui.heading(this, "전체 교재", 28, Ui.INK);
         if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         body.addView(heading);
         Ui.gap(body, 8);
-        java.util.TreeSet<java.time.LocalDate> dateSet = new java.util.TreeSet<>(java.util.Collections.reverseOrder());
-        for (Lesson item : items) dateSet.add(item.date);
-        if (archiveDate == null || !dateSet.contains(archiveDate)) archiveDate = dateSet.first();
-        final java.time.LocalDate selectedDate = archiveDate;
-        TextView dateSelect = Ui.button(this, selectedDate+"  ▾  · 날짜 선택",Ui.WASH,Ui.BLUE,()->{
-            List<java.time.LocalDate> dates = new ArrayList<>(dateSet);
-            String[] labels = new String[dates.size()];
-            int selected=0;
-            for(int i=0;i<dates.size();i++){
-                int count=0,done=0;
-                for(Lesson x:catalog.lessons) if(x.date.equals(dates.get(i))){count++;if(completed(x))done++;}
-                labels[i]=dates.get(i)+"  · "+done+"/"+count+" 완료";
-                if(dates.get(i).equals(archiveDate))selected=i;
-            }
-            new AlertDialog.Builder(this).setTitle("학습 날짜 선택")
-                    .setSingleChoiceItems(labels,selected,(d,i)->{archiveDate=dates.get(i);homeScroll=0;homeView=null;d.dismiss();showHome();})
-                    .setNegativeButton("닫기",null).show();
-        });
-        body.addView(dateSelect);
+        EditText search = new EditText(this);
+        search.setSingleLine(true);
+        search.setHint("Day 번호 또는 영어·한국어 주제");
+        search.setTextSize(15);
+        search.setTextColor(Ui.INK);
+        search.setHintTextColor(Ui.MUTED);
+        search.setBackground(Ui.rounded(this, Ui.WHITE, 14, Ui.OUTLINE));
+        search.setInputType(InputType.TYPE_CLASS_TEXT);
+        search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        Ui.pad(search, 13, 10, 13, 10);
+        search.setText(archiveQuery);
+        search.setSelection(search.length());
+        LinearLayout searchRow = Ui.row(this);
+        searchRow.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
+        Ui.gap(searchRow, 6);
+        searchRow.addView(Ui.button(this, "지우기", Ui.PAPER, Ui.MUTED, () -> search.setText("")));
+        body.addView(searchRow);
         Ui.gap(body, 8);
-        List<Lesson> selectedItems=new ArrayList<>();
-        for(Lesson item:items) if(item.date.equals(selectedDate)) selectedItems.add(item);
-        body.addView(Ui.text(this,selectedItems.size()+"개 교재 · 완료한 교재는 초록색으로 표시됩니다.",13,Ui.MUTED,false));
-        Ui.gap(body,10);
-        items=selectedItems;
-        for (int index = 0; index < items.size();) {
+        TextView count = Ui.text(this, "", 13, Ui.MUTED, false);
+        body.addView(count);
+        Ui.gap(body, 10);
+        LinearLayout rows = Ui.column(this);
+        body.addView(rows);
+
+        List<Lesson> ordered = new ArrayList<>(items);
+        ordered.sort(java.util.Comparator.comparingInt(item -> item.number));
+        Runnable render = () -> renderDayRows(rows, count, ordered, columns);
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                archiveQuery = s.toString();
+                archiveLimit = 40;
+                render.run();
+            }
+            @Override public void afterTextChanged(android.text.Editable s) {}
+        });
+        search.setOnEditorActionListener((v, action, event) -> {
+            if (action == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
+                getSystemService(InputMethodManager.class).hideSoftInputFromWindow(search.getWindowToken(), 0);
+                search.clearFocus();
+                return true;
+            }
+            return false;
+        });
+        body.setFocusableInTouchMode(true);
+        body.requestFocus();
+        render.run();
+    }
+
+    private void renderDayRows(LinearLayout rows, TextView count, List<Lesson> items, boolean columns) {
+        rows.removeAllViews();
+        List<Lesson> matches = new ArrayList<>();
+        for (Lesson item : items) if (item.matchesQuery(archiveQuery)) matches.add(item);
+        int shown = Math.min(archiveLimit, matches.size());
+        count.setText(matches.size() + "개 교재 · Day 번호순" +
+                (shown < matches.size() ? " · " + shown + "개 표시" : ""));
+        if (matches.isEmpty()) {
+            rows.addView(Ui.text(this, "검색 결과가 없습니다. Day 번호나 다른 주제를 입력해 보세요.", 15, Ui.MUTED, false));
+            return;
+        }
+        for (int index = 0; index < shown;) {
             if (columns) {
                 LinearLayout pair = Ui.row(this);
                 pair.setGravity(Gravity.TOP);
-                pair.addView(lessonCard(items.get(index++)), new LinearLayout.LayoutParams(0, -2, 1));
+                pair.addView(lessonCard(matches.get(index++)), new LinearLayout.LayoutParams(0, -2, 1));
                 Ui.gap(pair, 12);
-                View right = index < items.size() ? lessonCard(items.get(index++)) : new View(this);
+                View right = index < shown ? lessonCard(matches.get(index++)) : new View(this);
                 pair.addView(right, new LinearLayout.LayoutParams(0, -2, 1));
-                body.addView(pair);
+                rows.addView(pair);
             } else {
-                body.addView(lessonCard(items.get(index++)));
+                rows.addView(lessonCard(matches.get(index++)));
             }
-            Ui.gap(body, 9);
+            Ui.gap(rows, 9);
+        }
+        if (shown < matches.size()) {
+            rows.addView(Ui.button(this, "교재 더 보기 (" + (matches.size() - shown) + "개 남음)", Ui.WASH, Ui.BLUE, () -> {
+                archiveLimit += 40;
+                renderDayRows(rows, count, items, columns);
+            }));
         }
     }
 
@@ -885,6 +954,7 @@ public final class MainActivity extends Activity {
         pdfRequested = false;
         pdfMode = openFavorite == null && progress.getBoolean("mode/originalPdf", false);
         pdfFocus = pdfMode && progress.getBoolean("mode/pdfFocus", false);
+        if (pdfMode && !pdfFocus) prepareCompactPdfEntry();
         focusClean = false;
         focusToolsVisible = progress.getBoolean("mode/focusTools", true);
         focusAudioExpanded = progress.getBoolean("mode/focusAudioExpanded", false);
@@ -972,7 +1042,10 @@ public final class MainActivity extends Activity {
         }
         pdfMode = original;
         if (!original) pdfFocus = false;
-        else if (originalPdf != null) originalPdf.fitWholePage();
+        else {
+            prepareCompactPdfEntry();
+            if (originalPdf != null) originalPdf.fitWholePage();
+        }
         progress.edit().putBoolean("mode/originalPdf", original)
                 .putBoolean("mode/pdfFocus", pdfFocus).apply();
         showWorksheet();
@@ -982,6 +1055,13 @@ public final class MainActivity extends Activity {
             current.post(() -> { if (worksheet == current && !pdfMode) current.scrollTo(0, restore); });
         }
         requestActiveMode();
+    }
+
+    /** Opening the original always starts with the largest ordinary page, not yesterday's open controls. */
+    private void prepareCompactPdfEntry() {
+        pdfPlayerExpanded = false;
+        progress.edit().putBoolean("player/pdfExpanded", false)
+                .putBoolean("mode/normalPdfTools", false).apply();
     }
 
     private void fetchOriginalPdf(Lesson item, int generation) {
@@ -1112,10 +1192,7 @@ public final class MainActivity extends Activity {
     }
 
     private void finishDay() {
-        if (!completed(lesson)) {
-            progress.edit().putBoolean("done/" + lesson.dayKey(), true).apply();
-            toast(lesson.label() + " 학습을 완료했습니다.");
-        }
+        if (!completed(lesson)) setCompleted(lesson, true);
         Lesson nextLesson = followingLesson();
         if (nextLesson == null) {
             archive = false;
@@ -1142,40 +1219,47 @@ public final class MainActivity extends Activity {
 
     private void showWorksheet() {
         if (pdfMode && pdfFocus) { showFocusWorksheet(); return; }
+        if (pdfMode) { showCompactPdfWorksheet(); return; }
+        normalPdfToolbar = null; normalPdfToolsToggle = null;
         if (originalPdf != null) originalPdf.setFocusMode(false);
         focusHeader = focusToolbar = focusPanel = focusRestore = pdfFit = null;
         focusToolsToggle = focusAudioToggle = null;
         LinearLayout root = root(Ui.PAPER);
         boolean wide = getResources().getConfiguration().screenWidthDp >= 760;
         LinearLayout top = Ui.row(this);
-        Ui.pad(top, 5, 3, 10, 3);
-        top.addView(Ui.icon(this, "back", "Day 목록으로 돌아가기", Ui.PAPER, Ui.INK, this::leaveWorksheet));
+        top.setBackgroundColor(Ui.WHITE);
+        Ui.pad(top, 2, 2, 6, 2);
+        top.addView(Ui.icon(this, "back", "Day 목록으로 돌아가기", Ui.WHITE, Ui.INK, this::leaveWorksheet));
         LinearLayout title = Ui.column(this);
-        TextView day = Ui.text(this, completed(lesson) ? "✓ "+lesson.label()+" · 완료" : lesson.label(), 13, completed(lesson)?Ui.GREEN:Ui.BLUE, true);
+        TextView day = Ui.text(this, lesson.label(), 13, completed(lesson)?Ui.GREEN:Ui.BLUE, true);
         dayHeader=day;
-        day.setTextLocale(Locale.ENGLISH);
+        day.setOnClickListener(v -> toggleComplete());
+        Ui.Accessibility.button(day);
+        day.setSingleLine(true);
+        day.setEllipsize(TextUtils.TruncateAt.END);
+        day.setContentDescription(lesson.label() + (completed(lesson) ? " 완료 표시 취소" : " 학습 완료 표시"));
         title.addView(day);
-        TextView topic = Ui.text(this, lesson.title, 17, Ui.INK, true);
+        TextView topic = Ui.text(this, lesson.title, 14, Ui.INK, true);
         topic.setTextLocale(Locale.ENGLISH);
-        topic.setMaxLines(2);
+        topic.setSingleLine(true);
         topic.setEllipsize(TextUtils.TruncateAt.END);
+        topic.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(lesson.label())
+                .setMessage(lesson.title + (lesson.koreanTitle.isEmpty() ? "" : "\n"+lesson.koreanTitle))
+                .setPositiveButton("닫기",null).show());
         title.addView(topic);
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        if (!wide) top.addView(Ui.button(this, "자료", Ui.WASH, Ui.BLUE, this::showStudyActions));
-        root.addView(top);
-        LinearLayout modes = Ui.row(this);
-        Ui.pad(modes, wide ? 16 : 10, 4, wide ? 16 : 10, 6);
-        modes.addView(modeButton("단계별 학습", !pdfMode, false), new LinearLayout.LayoutParams(0, -2, 1));
-        Ui.gap(modes, 6);
-        modes.addView(modeButton("원본 PDF", pdfMode, true), new LinearLayout.LayoutParams(0, -2, 1));
-        if (pdfMode) {
-            Ui.gap(modes, 6);
-            TextView fullscreen = Ui.button(this, "전체화면", Ui.WHITE, Ui.BLUE, this::togglePdfFocus);
-            fullscreen.setContentDescription("PDF 전체화면 집중 모드");
-            Ui.pad(fullscreen, 9, 0, 9, 0);
-            modes.addView(fullscreen);
+        TextView pdfSwitch = Ui.button(this, "원본 PDF", Ui.WASH, Ui.BLUE, () -> switchMode(true));
+        pdfSwitch.setSingleLine(true);
+        pdfSwitch.setTextSize(12);
+        Ui.pad(pdfSwitch,8,0,8,0);
+        top.addView(pdfSwitch, new LinearLayout.LayoutParams(-2,dp(42)));
+        Ui.gap(top,4);
+        if (!wide) {
+            TextView materials = Ui.button(this, "자료", Ui.WHITE, Ui.BLUE, this::showStudyActions);
+            Ui.pad(materials,8,0,8,0);
+            top.addView(materials, new LinearLayout.LayoutParams(dp(44),dp(42)));
         }
-        root.addView(modes);
+        root.addView(top);
 
         LinearLayout area = Ui.row(this);
         area.setGravity(Gravity.TOP);
@@ -1210,7 +1294,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout panel = Ui.column(this);
         panel.setBackgroundColor(Ui.PAPER);
-        Ui.pad(panel, wide ? 16 : 9, wide ? 18 : 4, wide ? 16 : 9, wide ? 12 : 5);
+        Ui.pad(panel, wide ? 12 : 5, wide ? 12 : 0, wide ? 12 : 5, wide ? 8 : 0);
         if (wide) {
             ScrollView sidebar = new ScrollView(this);
             sidebar.setFillViewport(true);
@@ -1247,7 +1331,139 @@ public final class MainActivity extends Activity {
         updateActions();
     }
 
+    /** Ordinary PDF reader: real system bars stay visible, all controls outside the page.
+     * Merge the old title, mode selector and bottom page navigator into one 48dp row. */
+    private void showCompactPdfWorksheet() {
+        originalPdf.setFocusMode(false);
+        focusHeader = focusToolbar = focusPanel = focusRestore = pdfFit = null;
+        focusToolsToggle = focusAudioToggle = null;
+        dayHeader = null;
+        LinearLayout root = root(Ui.CANVAS);
+        android.content.res.Configuration config = getResources().getConfiguration();
+        final boolean wide = config.screenWidthDp >= 760 && config.screenWidthDp >= config.screenHeightDp;
+        LinearLayout top = Ui.row(this);
+        top.setBackgroundColor(Ui.WHITE);
+        Ui.pad(top, 0, 0, 0, 0);
+        top.addView(Ui.icon(this, "back", "Day 목록으로 돌아가기", Ui.WHITE, Ui.INK, this::leaveWorksheet));
+        if (wide) {
+            TextView title = Ui.button(this, lesson.label(), Ui.WHITE, Ui.INK, this::toggleComplete);
+            title.setSingleLine(true);
+            title.setContentDescription("학습 완료 표시 또는 취소");
+            dayHeader = title;
+            top.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1));
+        }
+        previous = Ui.icon(this, "left", "이전 페이지", Ui.WHITE, Ui.BLUE, () -> originalPdf.go(-1));
+        top.addView(previous, new LinearLayout.LayoutParams(dp(44), dp(48)));
+        pages = Ui.button(this, "", Ui.WHITE, Ui.BLUE, this::chooseLocation);
+        Ui.pad(pages, 2, 0, 2, 0);
+        pages.setSingleLine(wide);
+        pages.setMaxLines(wide ? 1 : 2);
+        pages.setTextSize(wide ? 14 : 12);
+        pages.setAutoSizeTextTypeUniformWithConfiguration(10, wide ? 14 : 12, 1,
+                android.util.TypedValue.COMPLEX_UNIT_SP);
+        top.addView(pages, new LinearLayout.LayoutParams(0, dp(48), wide ? 0.6f : 1));
+        next = Ui.button(this, "›", Ui.WASH, Ui.BLUE, this::nextLocation);
+        Ui.pad(next, 2, 0, 2, 0);
+        next.setSingleLine(true);
+        next.setTextSize(21);
+        top.addView(next, new LinearLayout.LayoutParams(dp(44), dp(48)));
+        TextView stepMode = Ui.button(this,"단계",Ui.WHITE,Ui.BLUE,()->switchMode(false));
+        stepMode.setContentDescription("단계별 학습으로 전환");
+        stepMode.setTooltipText("단계별 학습");
+        stepMode.setTextSize(12); Ui.pad(stepMode,2,0,2,0);
+        top.addView(stepMode,new LinearLayout.LayoutParams(dp(44),dp(48)));
+        normalPdfToolsToggle = Ui.button(this, "필기", Ui.WHITE, Ui.BLUE, this::toggleNormalPdfTools);
+        normalPdfToolsToggle.setTextSize(12);
+        Ui.pad(normalPdfToolsToggle, 2, 0, 2, 0);
+        top.addView(normalPdfToolsToggle, new LinearLayout.LayoutParams(dp(44), dp(48)));
+        TextView menu = Ui.button(this, "···", Ui.WHITE, Ui.INK, this::showPdfReaderMenu);
+        menu.setTextSize(22);
+        Ui.pad(menu, 0, 0, 0, 0);
+        menu.setContentDescription("PDF 보기 설정 및 학습 자료");
+        menu.setTooltipText("PDF 메뉴");
+        top.addView(menu, new LinearLayout.LayoutParams(dp(44), dp(48)));
+        root.addView(top, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        LinearLayout area = Ui.row(this);
+        area.setGravity(Gravity.TOP);
+        root.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout sheet = Ui.column(this);
+        area.addView(sheet, new LinearLayout.LayoutParams(0, -1, 1));
+        normalPdfToolbar = pdfTools(false);
+        sheet.addView(normalPdfToolbar);
+        // Pen is active without a visible toolbar. Open controls only when choosing a tool.
+        boolean toolsVisible = progress.getBoolean("mode/normalPdfTools", false);
+        if (!toolsVisible && pdfTool == OriginalPdfView.Tool.ERASER) {
+            pdfTool = OriginalPdfView.Tool.PEN; originalPdf.setTool(pdfTool);
+        }
+        show(normalPdfToolbar, toolsVisible);
+        paintNormalPdfTools();
+
+        FrameLayout viewport = new FrameLayout(this);
+        sheet.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (originalPdf.getParent() instanceof ViewGroup)
+            ((ViewGroup) originalPdf.getParent()).removeView(originalPdf);
+        viewport.addView(originalPdf, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout status = new FrameLayout(this);
+        FrameLayout.LayoutParams statusLayout = new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER);
+        statusLayout.setMargins(dp(20),0,dp(20),0);
+        viewport.addView(status,statusLayout);
+        sheetStatus=status;
+
+        LinearLayout panel=Ui.column(this);
+        panel.setBackgroundColor(Ui.WHITE);
+        Ui.pad(panel, wide ? 10 : 4, wide ? 8 : 0, wide ? 10 : 4, wide ? 8 : 0);
+        if (wide) {
+            ScrollView sidebar = new ScrollView(this);
+            sidebar.addView(panel,new ScrollView.LayoutParams(-1,-2));
+            area.addView(sidebar,new LinearLayout.LayoutParams(dp(230),-1));
+        } else root.addView(panel);
+        addAudioControls(panel,wide,false);
+        scriptButton=saveButton=completeButton=null;
+        updateWorksheet(); updateAudio(); updateActions();
+    }
+
+    private void toggleNormalPdfTools() {
+        if (normalPdfToolbar == null || originalPdf == null) return;
+        boolean visible = normalPdfToolbar.getVisibility() != View.VISIBLE;
+        if (!visible) {
+            originalPdf.flushInk();
+            if (pdfTool == OriginalPdfView.Tool.ERASER) setPdfTool(OriginalPdfView.Tool.PEN);
+        }
+        show(normalPdfToolbar, visible);
+        progress.edit().putBoolean("mode/normalPdfTools", visible).apply();
+        paintNormalPdfTools();
+    }
+
+    private void paintNormalPdfTools() {
+        if (normalPdfToolsToggle == null || normalPdfToolbar == null) return;
+        boolean visible=normalPdfToolbar.getVisibility()==View.VISIBLE;
+        normalPdfToolsToggle.setSelected(visible);
+        normalPdfToolsToggle.setBackground(Ui.touch(this,visible?Ui.BLUE:Ui.WHITE,12,0));
+        normalPdfToolsToggle.setTextColor(visible?Ui.WHITE:Ui.BLUE);
+        normalPdfToolsToggle.setContentDescription(visible?"필기 도구 숨기기":"필기 도구 표시");
+    }
+
+    private void showPdfReaderMenu() {
+        if (lesson == null || originalPdf == null) return;
+        String[] choices = {"단계별 학습", "한 쪽에 맞추기", "너비에 맞추기", "전체화면",
+                completed(lesson) ? "학습 완료 취소" : "학습 완료 표시", "학습 자료"};
+        new AlertDialog.Builder(this).setTitle(lesson.label()+"  ·  "+lesson.title)
+                .setItems(choices,(dialog,index)->{
+                    if(index==0) switchMode(false);
+                    else if(index==1) {originalPdf.fitWholePage();updateWorksheet();}
+                    else if(index==2) {
+                        if(originalPdf.isFitPage()) originalPdf.toggleFitPage();
+                        updateWorksheet();
+                    }
+                    else if(index==3) togglePdfFocus();
+                    else if(index==4) toggleComplete();
+                    else showStudyActions();
+                }).setNegativeButton("닫기",null).show();
+    }
+
     private void showFocusWorksheet() {
+        normalPdfToolbar = null; normalPdfToolsToggle = null;
         originalPdf.setFocusMode(true);
         LinearLayout root = root(Ui.CANVAS);
         LinearLayout top = Ui.row(this);
@@ -1357,19 +1573,22 @@ public final class MainActivity extends Activity {
 
     private void addAudioControls(LinearLayout panel, boolean wide, boolean focus) {
         LinearLayout tracks = wide ? Ui.column(this) : Ui.row(this);
-        dialogue = Ui.button(this, "▷  자연 대화", Ui.WASH, Ui.BLUE, () -> play(Lesson.Kind.DIALOGUE));
-        shadow = Ui.button(this, "▷  느린 쉐도잉", Ui.WASH, Ui.BLUE, () -> play(Lesson.Kind.SHADOW));
+        dialogue = Ui.button(this, "▷ 자연 대화", Ui.WASH, Ui.BLUE, () -> play(Lesson.Kind.DIALOGUE));
+        shadow = Ui.button(this, "▷ 느린 쉐도잉", Ui.WASH, Ui.BLUE, () -> play(Lesson.Kind.SHADOW));
+        final int trackHeight=44;
+        compactPlayerButton(dialogue,focus?11:13);
+        compactPlayerButton(shadow,focus?11:13);
         if (wide) {
-            tracks.addView(dialogue);
-            Ui.gap(tracks, 6);
-            tracks.addView(shadow);
+            tracks.addView(dialogue,new LinearLayout.LayoutParams(-1,dp(trackHeight)));
+            Ui.gap(tracks,4);
+            tracks.addView(shadow,new LinearLayout.LayoutParams(-1,dp(trackHeight)));
         } else {
-            tracks.addView(dialogue, new LinearLayout.LayoutParams(0, -2, 1));
-            Ui.gap(tracks, 6);
-            tracks.addView(shadow, new LinearLayout.LayoutParams(0, -2, 1));
+            tracks.addView(dialogue,new LinearLayout.LayoutParams(0,dp(trackHeight),1));
+            Ui.gap(tracks,4);
+            tracks.addView(shadow,new LinearLayout.LayoutParams(0,dp(trackHeight),1));
         }
         if (!focus && !wide) {
-            playerToggle=Ui.button(this,pdfMode ? "재생바" : "듣기 설정",Ui.WHITE,Ui.BLUE,()->{
+            playerToggle=Ui.button(this,"재생바",Ui.WHITE,Ui.BLUE,()->{
                 if(pdfMode){
                     pdfPlayerExpanded=!pdfPlayerExpanded;
                     progress.edit().putBoolean("player/pdfExpanded",pdfPlayerExpanded).apply();
@@ -1379,42 +1598,34 @@ public final class MainActivity extends Activity {
                 }
                 updateAudio();
             });
-            playerToggle.setTextSize(12);
-            Ui.pad(playerToggle,7,0,7,0);
-            Ui.gap(tracks,5);tracks.addView(playerToggle);
+            compactPlayerButton(playerToggle,12);
+            Ui.gap(tracks,4);
+            tracks.addView(playerToggle,new LinearLayout.LayoutParams(dp(58),dp(trackHeight)));
         } else playerToggle=null;
         if (focus) {
-            focusToolsToggle = Ui.button(this, "필기", Ui.WASH, Ui.BLUE, this::toggleFocusTools);
-            Ui.pad(focusToolsToggle, 8, 0, 8, 0);
-            focusToolsToggle.setTextSize(12);
-            tracks.addView(focusToolsToggle, 0);
-            focusAudioToggle = Ui.button(this, "재생바", Ui.WASH, Ui.BLUE, this::toggleFocusAudio);
-            Ui.pad(focusAudioToggle, 8, 0, 8, 0);
-            focusAudioToggle.setTextSize(12);
-            tracks.addView(focusAudioToggle);
-            for (TextView button : new TextView[]{dialogue, shadow}) {
-                button.setTextSize(12);
-                Ui.pad(button, 4, 0, 4, 0);
-            }
+            focusToolsToggle=Ui.button(this,"필기",Ui.WASH,Ui.BLUE,this::toggleFocusTools);
+            compactPlayerButton(focusToolsToggle,12);
+            tracks.addView(focusToolsToggle,0,new LinearLayout.LayoutParams(dp(44),dp(trackHeight)));
+            focusAudioToggle=Ui.button(this,"재생바",Ui.WASH,Ui.BLUE,this::toggleFocusAudio);
+            compactPlayerButton(focusAudioToggle,12);
+            tracks.addView(focusAudioToggle,new LinearLayout.LayoutParams(dp(54),dp(trackHeight)));
             paintFocusButtons();
         }
         panel.addView(tracks);
-        audioStatus = Ui.text(this, "", 12, Ui.MUTED, false);
-        audioStatus.setGravity(Gravity.CENTER);
-        panel.addView(audioStatus);
-        seeking = false;
-        transport = Ui.column(this);
-        LinearLayout timeline = Ui.row(this);
-        seek = new SeekBar(this);
+
+        seeking=false;
+        transport=Ui.column(this);
+        LinearLayout timeline=Ui.row(this);
+        seek=new SeekBar(this);
         seek.setContentDescription("음원 재생 위치");
         seek.setMax(1000);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int position, boolean fromUser) {
-                if (fromUser && audio.ready()) time.setText(getString(R.string.audio_time,
-                        clock(Math.round(audio.duration() * position / 1000f)), clock(audio.duration())));
+            @Override public void onProgressChanged(SeekBar bar,int position,boolean fromUser) {
+                if(fromUser&&audio.ready())setPlayerText(time,getString(R.string.audio_time,
+                        clock(Math.round(audio.duration()*position/1000f)),clock(audio.duration())));
             }
-            @Override public void onStartTrackingTouch(SeekBar bar) { seeking = true; }
-            @Override public void onStopTrackingTouch(SeekBar bar) {
+            @Override public void onStartTrackingTouch(SeekBar bar){seeking=true;}
+            @Override public void onStopTrackingTouch(SeekBar bar){
                 if(audio.ready()){
                     int target=Math.round(audio.duration()*bar.getProgress()/1000f);
                     if(audio.rangeStart()>=0&&(target<audio.rangeStart()||target>=audio.rangeEnd()))audio.clearRange();
@@ -1423,35 +1634,58 @@ public final class MainActivity extends Activity {
                 seeking=false;
             }
         });
-        timeline.addView(seek, new LinearLayout.LayoutParams(0, dp(36), 1));
-        time = Ui.text(this, "", 11, Ui.MUTED, false);
-        timeline.addView(time);
-        transport.addView(timeline);
+        timeline.addView(seek,new LinearLayout.LayoutParams(0,dp(38),1));
+        LinearLayout metrics=Ui.column(this);
+        metrics.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
+        time=Ui.text(this,"0:00 / 0:00",11,Ui.INK,true);
+        time.setSingleLine(true);
+        time.setGravity(Gravity.END);
+        metrics.addView(time,new LinearLayout.LayoutParams(-1,dp(17)));
+        // Loading/errors and current range share one permanent line. There is
+        // no status row appearing/disappearing, hence no viewport remeasure
+        // induced by a new track becoming prepared or by cue analysis.
+        FrameLayout detail=new FrameLayout(this);
+        audioStatus=Ui.text(this,"",10,Ui.MUTED,false);
+        rangeLabel=Ui.text(this,"",10,Ui.MUTED,false);
+        for(TextView label:new TextView[]{audioStatus,rangeLabel}){
+            label.setSingleLine(true);
+            label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            label.setGravity(Gravity.END);
+            detail.addView(label,new FrameLayout.LayoutParams(-1,-1));
+        }
+        audioStatus.setVisibility(View.INVISIBLE);
+        metrics.addView(detail,new LinearLayout.LayoutParams(-1,dp(15)));
+        timeline.addView(metrics,new LinearLayout.LayoutParams(dp(108),dp(38)));
+        transport.addView(timeline,new LinearLayout.LayoutParams(-1,dp(38)));
+
         LinearLayout controls=Ui.row(this);
         backSentence=Ui.icon(this,"skip-back","이전 문장 또는 5초 전",Ui.WHITE,Ui.BLUE,()->skipSentence(-1));
         nextSentence=Ui.icon(this,"skip-next","다음 문장 또는 5초 후",Ui.WHITE,Ui.BLUE,()->skipSentence(1));
         loopButton=Ui.button(this,"반복",Ui.WASH,Ui.BLUE,this::chooseLoop);
         speedButton=Ui.button(this,"1.0×",Ui.WHITE,Ui.BLUE,this::chooseSpeed);
-        loopButton.setTextSize(12);speedButton.setTextSize(12);
-        controls.addView(backSentence,new LinearLayout.LayoutParams(0,dp(42),1));
-        controls.addView(nextSentence,new LinearLayout.LayoutParams(0,dp(42),1));
+        compactPlayerButton(loopButton,12);
+        compactPlayerButton(speedButton,12);
+        controls.addView(backSentence,new LinearLayout.LayoutParams(0,dp(40),1));
+        controls.addView(nextSentence,new LinearLayout.LayoutParams(0,dp(40),1));
         Ui.gap(controls,4);
-        controls.addView(loopButton,new LinearLayout.LayoutParams(0,dp(42),2));
-        Ui.gap(controls,5);
-        controls.addView(speedButton,new LinearLayout.LayoutParams(0,dp(42),1.5f));
-        transport.addView(controls);
-        rangeLabel=Ui.text(this,"",11,Ui.MUTED,false);
-        rangeLabel.setGravity(Gravity.CENTER);Ui.pad(rangeLabel,4,3,4,3);
-        transport.addView(rangeLabel);
+        controls.addView(loopButton,new LinearLayout.LayoutParams(0,dp(40),2));
+        Ui.gap(controls,4);
+        controls.addView(speedButton,new LinearLayout.LayoutParams(0,dp(40),1.5f));
+        transport.addView(controls,new LinearLayout.LayoutParams(-1,dp(40)));
         panel.addView(transport);
     }
 
-    private TextView modeButton(String title, boolean selected, boolean original) {
-        TextView button = Ui.button(this, title, selected ? Ui.BLUE : Ui.WASH,
-                selected ? Ui.WHITE : Ui.BLUE, () -> switchMode(original));
-        button.setSelected(selected);
-        button.setContentDescription(title + (selected ? ", 선택됨" : ""));
-        return button;
+    private void compactPlayerButton(TextView button,int textSize){
+        button.setMinimumHeight(0);
+        button.setMinHeight(0);
+        button.setTextSize(textSize);
+        button.setSingleLine(true);
+        button.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        Ui.pad(button,4,0,4,0);
+    }
+
+    private static void setPlayerText(TextView view,String value){
+        if(!value.contentEquals(view.getText()))view.setText(value);
     }
 
     private LinearLayout pdfTools(boolean focus) {
@@ -1545,13 +1779,22 @@ public final class MainActivity extends Activity {
         if (pages == null || lesson == null) return;
         if (pdfMode) {
             boolean ready = !pdfLoading && pdfTotal > 0 && pdfError == null;
-            pages.setText(pdfTotal > 0 ? (pdfPage + 1) + " / " + pdfTotal + "쪽" : "원본 PDF");
-            pages.setContentDescription(ready ? "페이지 선택, " + (pdfPage + 1) + " / " + pdfTotal : "원본 PDF");
+            String pageLabel = pdfTotal > 0 ? (pdfPage + 1) + " / " + pdfTotal + "쪽" : "원본 PDF";
+            boolean compactPhone = !pdfFocus && dayHeader == null;
+            pages.setText(compactPhone ? String.format(Locale.ENGLISH, "Day %03d", lesson.number) + "\n"
+                    + pageLabel : pageLabel);
+            pages.setContentDescription(lesson.label() + ", " + (ready
+                    ? "페이지 선택, " + (pdfPage + 1) + " / " + pdfTotal : "원본 PDF"));
             enable(pages, ready);
             enable(previous, ready && pdfPage > 0);
             enable(next, ready);
-            next.setText(ready && pdfPage + 1 == pdfTotal
-                    ? (followingLesson() != null ? "다음 Day" : "Day 마치기") : "다음 쪽");
+            boolean atLastPage = ready && pdfPage + 1 == pdfTotal;
+            next.setText(pdfFocus
+                    ? (atLastPage ? (followingLesson() != null ? "다음 Day" : "Day 마치기") : "다음 쪽")
+                    : (atLastPage ? "완료" : "›"));
+            if (!pdfFocus) next.setTextSize(atLastPage ? 12 : 22);
+            next.setContentDescription(atLastPage
+                    ? (followingLesson() != null ? "학습 완료 후 다음 Day" : "Day 학습 마치기") : "다음 페이지");
             if (pdfUndo != null) {
                 enable(pdfUndo, ready && pdfUndoable);
                 paintTool(pdfPen, pdfTool == OriginalPdfView.Tool.PEN);
@@ -1668,8 +1911,9 @@ public final class MainActivity extends Activity {
     private void updateActions() {
         if(lesson==null)return;
         if(dayHeader!=null) {
-            dayHeader.setText(completed(lesson)?"✓ "+lesson.label()+" · 완료":lesson.label());
+            dayHeader.setText(completed(lesson)?"✓ "+lesson.label()+" · 완료 취소":lesson.label()+" · 완료 표시");
             dayHeader.setTextColor(completed(lesson)?Ui.GREEN:Ui.BLUE);
+            dayHeader.setContentDescription(lesson.label() + (completed(lesson) ? " 완료 표시 취소" : " 학습 완료 표시"));
         }
         if(scriptButton==null)return;
         enable(scriptButton, lesson.asset(Lesson.Kind.SCRIPT) != null && !scriptLoading);
@@ -1702,11 +1946,16 @@ public final class MainActivity extends Activity {
         return progress.contains("section/" + item.dayKey()) || progress.contains("page/" + item.id);
     }
 
+    private void setCompleted(Lesson item, boolean done) {
+        // Write just this canonical completion flag. False must be explicit to override legacy date IDs.
+        progress.edit().putBoolean("done/" + item.dayKey(), done).apply();
+        toast(item.label() + (done ? " 학습 완료로 표시했습니다." : " 완료 표시를 취소했습니다."));
+    }
+
     private void toggleComplete() {
-        boolean done = !completed(lesson);
-        progress.edit().putBoolean("done/" + lesson.dayKey(), done).apply();
+        if (lesson == null) return;
+        setCompleted(lesson, !completed(lesson));
         updateActions();
-        toast(done ? "학습 완료로 표시했습니다." : "완료 표시를 취소했습니다.");
     }
 
     private void toggleOffline() {
@@ -1818,20 +2067,41 @@ public final class MainActivity extends Activity {
     private void audioFailed(String error) {
         audioError=error;pendingCue=-1;pendingTrackPlay=false;
         updateAudio();
-        if(pdfFocus&&focusClean)toast(error);
+        toast(error);
     }
 
     private void updateAudio() {
         if(dialogue==null||lesson==null||audio==null)return;
-        updateTrack(dialogue,Lesson.Kind.DIALOGUE,pdfFocus?"대화":"자연 대화");
-        updateTrack(shadow,Lesson.Kind.SHADOW,pdfFocus?"쉐도잉":"느린 쉐도잉");
-        boolean loading=track!=null&&!audio.ready()&&audioError==null&&pendingTrackPlay;
-        show(audioStatus,loading||alignStatus||audioError!=null);
-        audioStatus.setText(audioError!=null?audioError:alignStatus?"대사·쉐도잉 구간 분석 중…":loading?"음원 여는 중…":"");
-        boolean wide=getResources().getConfiguration().screenWidthDp>=760;
-        boolean expanded=pdfFocus?focusAudioExpanded:wide|| (pdfMode?pdfPlayerExpanded:playerExpanded);
-        show(transport,audio.ready()&&expanded);
-        if(playerToggle!=null)playerToggle.setText(expanded?"접기":"재생바");
+        boolean narrow=pdfFocus||getResources().getConfiguration().screenWidthDp<375;
+        updateTrack(dialogue,Lesson.Kind.DIALOGUE,narrow?"대화":"자연 대화");
+        updateTrack(shadow,Lesson.Kind.SHADOW,narrow?"쉐도잉":"느린 쉐도잉");
+        boolean loading=track!=null&&!audio.ready()&&audioError==null&&(pendingTrackPlay||audio.playRequested());
+        boolean hasStatus=loading||alignStatus||audioError!=null;
+        audioStatus.setVisibility(hasStatus?View.VISIBLE:View.INVISIBLE);
+        rangeLabel.setVisibility(hasStatus?View.INVISIBLE:View.VISIBLE);
+        setPlayerText(audioStatus,audioError!=null?"재생 오류":alignStatus?"문장 분석 중":loading?"준비 중":"");
+        audioStatus.setContentDescription(audioError!=null?audioError:audioStatus.getText());
+        android.content.res.Configuration config=getResources().getConfiguration();
+        boolean wide=config.screenWidthDp>=760&&(!pdfMode||config.screenWidthDp>=config.screenHeightDp);
+        boolean expanded=pdfFocus?focusAudioExpanded:wide||(pdfMode?pdfPlayerExpanded:playerExpanded);
+        // Transport has fixed geometry for the entire life of this view. Its
+        // visibility changes only when the user explicitly expands/collapses.
+        show(transport,expanded);
+        if(playerToggle!=null)setPlayerText(playerToggle,expanded?"접기":"재생바");
+        boolean ready=audio.ready();
+        enable(seek,ready);
+        enable(backSentence,ready);
+        enable(nextSentence,ready);
+        enable(loopButton,ready);
+        enable(speedButton,ready);
+        if(!ready){
+            if(!seeking&&seek.getProgress()!=0)seek.setProgress(0);
+            setPlayerText(time,"0:00 / 0:00");
+            setPlayerText(rangeLabel,"");
+            setPlayerText(loopButton,"반복");
+            loopButton.setBackground(Ui.touch(this,Ui.WASH,12,0));
+            loopButton.setTextColor(Ui.BLUE);
+        }
         updatePosition();
     }
 
@@ -1839,37 +2109,43 @@ public final class MainActivity extends Activity {
         boolean playing=track==kind&&(audio.playRequested()||pendingTrackPlay);
         boolean current=track==kind&&audioError==null;
         boolean missing=lesson.asset(kind)==null;
-        button.setText(getString(playing?R.string.track_playing:R.string.track_paused,label));
-        button.setContentDescription(label+(playing?" 일시정지":" 재생"));
-        button.setBackground(Ui.touch(this,current?Ui.NAVY:Ui.WASH,12,0));
-        button.setTextColor(current?Ui.WHITE:Ui.BLUE);
+        boolean busy=current&&!audio.ready()&&(pendingTrackPlay||audio.playRequested());
+        String display=(busy?"…  ":playing?"Ⅱ  ":"▷  ")+label;
+        setPlayerText(button,display);
+        button.setContentDescription(label+(busy?" 준비 중, 취소":playing?" 일시정지":" 재생"));
+        if(button.isSelected()!=current){
+            button.setSelected(current);
+            button.setBackground(Ui.touch(this,current?Ui.NAVY:Ui.WASH,12,0));
+            button.setTextColor(current?Ui.WHITE:Ui.BLUE);
+        }
         enable(button,!missing);
     }
 
     private void updatePosition() {
         if(dialogue==null||audio==null||!audio.ready())return;
         int duration=audio.duration(),position=audio.position();
-        if(!seeking){int value=duration==0?0:Math.round(position*1000f/duration); if(seek.getProgress()!=value)seek.setProgress(value);}
-        if(!seeking){String value=getString(R.string.audio_time,clock(position),clock(duration));if(!value.contentEquals(time.getText()))time.setText(value);}
+        if(!seeking){int value=duration==0?0:Math.round(position*1000f/duration);if(seek.getProgress()!=value)seek.setProgress(value);}
+        if(!seeking)setPlayerText(time,getString(R.string.audio_time,clock(position),clock(duration)));
         AudioTiming timing=track==null?null:cues.get(track);
         if(!pdfMode&&worksheet!=null&&track!=null){
             worksheet.highlight(partFor(track),timing==null?-1:timing.indexAt(position),audio.playing(),followAudio);
         }
         if(loopButton!=null){
-            String loop=audio.rangeRepeating()?"↻ 구간 반복":audio.repeatAll()?"↻ 전체 반복":"반복 설정";
+            String loop=audio.rangeRepeating()?"↻ 구간":audio.repeatAll()?"↻ 전체":"반복";
             if(!loop.contentEquals(loopButton.getText())){
                 loopButton.setText(loop);
                 loopButton.setBackground(Ui.touch(this,audio.rangeRepeating()||audio.repeatAll()?Ui.NAVY:Ui.WASH,12,0));
                 loopButton.setTextColor(audio.rangeRepeating()||audio.repeatAll()?Ui.WHITE:Ui.BLUE);
             }
+            loopButton.setContentDescription(audio.rangeRepeating()?"구간 반복 설정":audio.repeatAll()?"전체 반복 설정":"반복 설정");
         }
-        if(speedButton!=null){String value=String.format(Locale.ROOT,"%.2g×",audio.speed());if(!value.contentEquals(speedButton.getText()))speedButton.setText(value);}
+        if(speedButton!=null)setPlayerText(speedButton,String.format(Locale.ROOT,"%.2g×",audio.speed()));
         if(rangeLabel!=null){
             String mode="";
-            if(audio.rangeStart()>=0)mode=clock(audio.rangeStart())+" – "+clock(audio.rangeEnd())+(audio.rangeRepeating()?" · 반복":" · 한 번 듣기");
-            else if(timing!=null)mode=(track==Lesson.Kind.SHADOW?"쉐도잉 ":"대사 ")+(timing.indexAt(position)+1)+"/"+timing.cues.size()+" · 이전/다음";
-            else mode=cueFailed.contains(track)?"문장 자동 동기화 불가 · 직접 A–B 설정":"이전/다음 5초 · 직접 A–B 설정";
-            if(!mode.contentEquals(rangeLabel.getText()))rangeLabel.setText(mode);
+            if(audio.rangeStart()>=0)mode=clock(audio.rangeStart())+"–"+clock(audio.rangeEnd());
+            else if(timing!=null)mode=(track==Lesson.Kind.SHADOW?"쉐도잉 ":"대사 ")+(timing.indexAt(position)+1)+"/"+timing.cues.size();
+            else if(cueFailed.contains(track))mode="직접 A–B";
+            setPlayerText(rangeLabel,mode);
         }
     }
 

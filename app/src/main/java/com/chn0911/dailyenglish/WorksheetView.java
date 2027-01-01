@@ -34,9 +34,9 @@ final class WorksheetView extends ScrollView {
 
     private static final class CueCard {
         final LinearLayout card;
-        final TextView play;
+        final View play;
         final TextView status;
-        CueCard(LinearLayout card, TextView play, TextView status) {
+        CueCard(LinearLayout card, View play, TextView status) {
             this.card = card; this.play = play; this.status = status;
         }
     }
@@ -69,7 +69,7 @@ final class WorksheetView extends ScrollView {
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
         super.onSizeChanged(width, height, oldWidth, oldHeight);
         if (width == oldWidth) return;
-        int gutter = Ui.dp(this, width >= Ui.dp(this, 600) ? 25 : 16);
+        int gutter = Ui.dp(this, width >= Ui.dp(this, 600) ? 22 : 10);
         FrameLayout.LayoutParams layout = (FrameLayout.LayoutParams) article.getLayoutParams();
         layout.width = Math.max(1, Math.min(width - gutter * 2, Ui.dp(this, 880)));
         article.setLayoutParams(layout);
@@ -84,11 +84,11 @@ final class WorksheetView extends ScrollView {
         activeIndex = -1;
         activePlaying = false;
         grammarCategory = "";
-        Ui.pad(article, 0, 22, 0, 26);
+        Ui.pad(article, 0, 8, 0, 14);
         Context context = getContext();
         LinearLayout intro = Ui.column(context);
-        intro.setBackground(Ui.rounded(context, Ui.NAVY, 22, 0));
-        Ui.pad(intro, 20, 17, 20, 21);
+        intro.setBackground(Ui.rounded(context, Ui.NAVY, 15, 0));
+        Ui.pad(intro, 15, 10, 15, 12);
         LinearLayout top = Ui.row(context);
         TextView step = Ui.text(context, String.format(Locale.ROOT, "STEP %02d  /  %02d", index + 1, total),
                 12, 0xffcbdcff, true);
@@ -96,15 +96,15 @@ final class WorksheetView extends ScrollView {
         top.addView(step, new LinearLayout.LayoutParams(0, -2, 1));
         top.addView(Ui.text(context, "30 MIN STUDY", 11, 0xffcbdcff, true));
         intro.addView(top);
-        Ui.gap(intro, 7);
-        TextView title = Ui.heading(context, section.part.label, 28, Ui.WHITE);
+        Ui.gap(intro, 3);
+        TextView title = Ui.heading(context, section.part.label, 23, Ui.WHITE);
         if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         intro.addView(title);
-        Ui.gap(intro, 8);
+        Ui.gap(intro, 4);
         TextView help = Ui.text(context, subtitle(section.part), 14, 0xffd5e1f5, false);
         help.setLineSpacing(Ui.dp(this, 2), 1f);
         intro.addView(help);
-        Ui.gap(intro, 15);
+        Ui.gap(intro, 7);
         LinearLayout track = Ui.row(context);
         for (int i = 0; i < total; i++) {
             View segment = new View(context);
@@ -115,7 +115,7 @@ final class WorksheetView extends ScrollView {
         }
         intro.addView(track);
         article.addView(intro);
-        Ui.gap(article, 18);
+        Ui.gap(article, 9);
         for (StudyContent.Block block : section.blocks) showBlock(section, block);
         // Preserve the actual writable note area, not the printed PDF margin/placeholder.
         addInkExpander(article, section.part.name() + "/notes", "학습 메모  ·  필기 열기");
@@ -146,13 +146,13 @@ final class WorksheetView extends ScrollView {
         if (index < 0) return;
         CueCard cue = cueCards.get(index);
         setCueActive(cue, true, playing);
-        if (follow && playing && index != previous) {
+        if (StudyScrollPolicy.shouldFollow(follow, playing, previous, index)) {
             post(() -> {
                 if (activeIndex < 0 || activeIndex >= cueCards.size() || cueCards.get(activeIndex) != cue) return;
                 int[] viewport = new int[2], loc = new int[2];
                 getLocationInWindow(viewport); cue.card.getLocationInWindow(loc);
                 int topY = loc[1] - viewport[1];
-                if (topY < Ui.dp(this, 8) || topY + cue.card.getHeight() > getHeight() - Ui.dp(this, 8))
+                if (StudyScrollPolicy.cardOutside(topY, getHeight(), Ui.dp(this, 8), Ui.dp(this, 48)))
                     smoothScrollTo(0, Math.max(0, getScrollY() + topY - Ui.dp(this, 12)));
             });
         }
@@ -171,9 +171,12 @@ final class WorksheetView extends ScrollView {
     private void setCueActive(CueCard cue, boolean active, boolean playing) {
         cue.card.setBackground(Ui.rounded(getContext(), active ? Ui.WASH : Ui.WHITE,
                 18, active ? Ui.BLUE : Ui.OUTLINE));
-        cue.status.setText(active ? (playing ? "● 재생 중" : "선택된 문장") : "");
+        cue.status.setText(active ? "●" : " ");
+        cue.status.setContentDescription(active ? (playing ? "재생 중" : "선택된 문장") : "");
         cue.status.setVisibility(active ? View.VISIBLE : View.INVISIBLE);
-        cue.play.setText(active && playing ? "↻  다시 듣기" : "▶  듣기");
+        Ui.setIcon(cue.play, "play");
+        cue.play.setContentDescription(active && playing ? "이 대사 다시 듣기" : "이 대사 듣기");
+        cue.play.setTooltipText(active && playing ? "다시 듣기" : "듣기");
     }
 
     private void showBlock(StudyContent.Section section, StudyContent.Block block) {
@@ -200,7 +203,7 @@ final class WorksheetView extends ScrollView {
         }
         LinearLayout card = Ui.column(context);
         card.setBackground(Ui.rounded(context, Ui.WHITE, 18, Ui.OUTLINE));
-        Ui.pad(card, 16, 13, 16, 15);
+        Ui.pad(card, 12, 7, 12, 11);
         article.addView(card);
         if (!block.number.isEmpty()) card.setTag("block/"+block.number);
         LinearLayout meta = Ui.row(context);
@@ -212,16 +215,30 @@ final class WorksheetView extends ScrollView {
         else if (section.part == StudyContent.Part.PRACTICE && numbered) label = "QUESTION  " + label;
         else if (section.part == StudyContent.Part.ANSWERS && numbered) label = "ANSWER  " + label;
         TextView eyebrow = Ui.text(context, label, 12, Ui.BLUE, true);
+        if (dialogue || shadow) {
+            eyebrow.setSingleLine(true);
+            eyebrow.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        }
         meta.addView(eyebrow, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView status = Ui.text(context, "", 11, Ui.BLUE, true);
+        TextView status = Ui.text(context, "●", 11, Ui.BLUE, true);
         if (dialogue || shadow) {
             status.setVisibility(View.INVISIBLE);
-            meta.addView(status);
+            status.setGravity(Gravity.CENTER);
+            meta.addView(status, new LinearLayout.LayoutParams(Ui.dp(this, 14), -2));
+            int cueIndex = cueCards.size();
+            View play = Ui.icon(context, "play", "이 대사 듣기", Ui.WASH, Ui.BLUE,
+                    () -> { if (actions != null) actions.play(section.part, cueIndex, false); });
+            View repeat = Ui.icon(context, "repeat", "이 대사 반복 듣기", Ui.WASH, Ui.BLUE,
+                    () -> { if (actions != null) actions.play(section.part, cueIndex, true); });
+            meta.addView(play);
             Ui.gap(meta, 3);
+            meta.addView(repeat);
+            Ui.gap(meta, 3);
+            cueCards.add(new CueCard(card, play, status));
         }
         if (dialogue || shadow || expression) addFavorite(meta, section.part, block);
         if (!label.isEmpty() || dialogue || shadow || expression) card.addView(meta);
-        if (!label.isEmpty()) Ui.gap(card, 6);
+        if (!label.isEmpty()) Ui.gap(card, 3);
 
         if (dialogue || shadow) {
             String english = block.english.isEmpty() && !block.paragraphs.isEmpty() ? block.paragraphs.get(0) : block.english;
@@ -230,23 +247,11 @@ final class WorksheetView extends ScrollView {
             if (shadow) sentence.setText(shadowText(english));
             card.addView(sentence);
             if (!block.korean.isEmpty()) {
-                Ui.gap(card, 9);
+                Ui.gap(card, 6);
                 TextView meaning = Ui.text(context, block.korean, 15, Ui.MUTED, false);
                 meaning.setLineSpacing(Ui.dp(this, 3), 1.04f);
                 card.addView(meaning);
             }
-            int cueIndex = cueCards.size();
-            LinearLayout controls = Ui.row(context);
-            TextView play = Ui.button(context, "▶  듣기", Ui.BLUE, Ui.WHITE,
-                    () -> { if (actions != null) actions.play(section.part, cueIndex, false); });
-            controls.addView(play, new LinearLayout.LayoutParams(0, -2, 1));
-            Ui.gap(controls, 8);
-            TextView repeat = Ui.button(context, "↻  반복", Ui.WASH, Ui.BLUE,
-                    () -> { if (actions != null) actions.play(section.part, cueIndex, true); });
-            controls.addView(repeat, new LinearLayout.LayoutParams(0, -2, 1));
-            Ui.gap(card, 14);
-            card.addView(controls);
-            cueCards.add(new CueCard(card, play, status));
         } else {
             if (!block.heading.isEmpty()) {
                 String heading = block.heading;
@@ -274,7 +279,7 @@ final class WorksheetView extends ScrollView {
                     TextView detail = Ui.text(context, secondary, 15, Ui.BLUE, true);
                     card.addView(detail);
                 }
-                Ui.gap(card, 8);
+                Ui.gap(card, 5);
             }
             if (grammar && block.category.contains("발음")) {
                 TextView tip = Ui.text(context, "발음 포인트", 11, Ui.BLUE, true);
@@ -287,12 +292,12 @@ final class WorksheetView extends ScrollView {
                 line.setLineSpacing(Ui.dp(this, 3), 1.04f);
                 if ((grammar || expression) && english) {
                     LinearLayout example = Ui.column(context);
-                    Ui.pad(example, 12, 10, 12, 11);
+                    Ui.pad(example, 10, 7, 10, 8);
                     example.setBackground(Ui.rounded(context, Ui.WASH, 11, 0));
                     example.addView(Ui.text(context, "EXAMPLE", 10, Ui.BLUE, true));
                     Ui.gap(example, 4); example.addView(line); card.addView(example);
                 } else card.addView(line);
-                if (i + 1 < block.paragraphs.size()) Ui.gap(card, 8);
+                if (i + 1 < block.paragraphs.size()) Ui.gap(card, 5);
             }
         }
         if (block.prompt) {
@@ -304,7 +309,7 @@ final class WorksheetView extends ScrollView {
             }
             addInkExpander(card, key, "S펜 필기");
         }
-        Ui.gap(article, 12);
+        Ui.gap(article, 7);
     }
 
     private CharSequence shadowText(String english) {
@@ -359,7 +364,7 @@ final class WorksheetView extends ScrollView {
 
     private void addAnswer(LinearLayout card, String key) {
         String preference = "answer/" + lesson.dayKey() + "/" + key;
-        Ui.gap(card, 9);
+        Ui.gap(card, 6);
         EditText answer = new EditText(getContext());
         answer.setGravity(Gravity.TOP | Gravity.START);
         answer.setTextSize(18);

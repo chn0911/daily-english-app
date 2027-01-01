@@ -59,7 +59,7 @@ final class GitHubRepository {
     Catalog current() throws Exception {
         try {
             JSONObject data = new JSONObject(new String(catalog.readFully(), StandardCharsets.UTF_8));
-            return new Catalog(Lesson.parse(data.getJSONArray("tree")),
+            return new Catalog(Lesson.parse(data.getJSONArray("tree"), data.optJSONObject("topics")),
                     data.optString("etag"), data.optLong("checkedAt"));
         } catch (FileNotFoundException missing) {
             return new Catalog(Collections.emptyList(), "", 0);
@@ -91,7 +91,10 @@ final class GitHubRepository {
     }
 
     private void refresh(String token, boolean conditional) throws Exception {
-        String etag = conditional ? current().etag : "";
+        JSONObject previous;
+        try { previous = new JSONObject(new String(catalog.readFully(), StandardCharsets.UTF_8)); }
+        catch (Exception missing) { previous = new JSONObject(); }
+        String etag = conditional && previous.optBoolean("metadataComplete") ? previous.optString("etag") : "";
         HttpsURLConnection request = request("/git/trees/main?recursive=1", token, JSON);
         if (!etag.isEmpty()) request.setRequestProperty("If-None-Match", etag);
         JSONObject next;
@@ -118,12 +121,62 @@ final class GitHubRepository {
                 next = new JSONObject()
                         .put("tree", relevant)
                         .put("etag", request.getHeaderField("ETag"));
+                enrichTopics(next, previous, source, token);
             }
         } finally {
             request.disconnect();
         }
         next.put("checkedAt", System.currentTimeMillis());
         write(catalog, next.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Topic metadata is independent of the PDF/audio payload. Reuse the last cached
+     * result by README blob SHA; only one small README per newly added or edited Day batch.
+     * A transient metadata failure keeps the English catalog and existing Korean titles.
+     */
+    private static void enrichTopics(JSONObject next, JSONObject previous, JSONArray source, String token)
+            throws Exception {
+        JSONObject oldCache = previous.optJSONObject("readmeTopics");
+        JSONObject oldTopics = previous.optJSONObject("topics");
+        JSONObject cache = new JSONObject();
+        JSONObject topics = oldTopics == null ? new JSONObject() : new JSONObject(oldTopics.toString());
+        boolean complete = true;
+        java.util.regex.Pattern readme = java.util.regex.Pattern.compile(
+                "^[0-9]{4}/[0-9]{2}/([0-9]{4}-[0-9]{2}-[0-9]{2})/README\\.md$");
+        for (int i = 0; i < source.length(); i++) {
+            JSONObject entry = source.getJSONObject(i);
+            if (!"blob".equals(entry.optString("type"))) continue;
+            String path = entry.optString("path"), sha = entry.optString("sha");
+            java.util.regex.Matcher match = readme.matcher(path);
+            if (!match.matches() || !sha.matches("[a-f0-9]{40}")) continue;
+            String date = match.group(1), key = date + "/" + sha;
+            JSONObject one = oldCache == null ? null : oldCache.optJSONObject(key);
+            if (one == null) {
+                HttpsURLConnection req = null;
+                try {
+                    req = request("/git/blobs/" + sha, token, "application/vnd.github.raw+json");
+                    requireSuccess(req);
+                    try (InputStream input = req.getInputStream();
+                         ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                        copy(input, output, 256 * 1024);
+                        one = Lesson.readmeTopics(date, new String(output.toByteArray(), StandardCharsets.UTF_8));
+                    }
+                } catch (Exception unavailable) {
+                    complete = false;
+                } finally {
+                    if (req != null) req.disconnect();
+                }
+            }
+            if (one == null) continue;
+            cache.put(key, one);
+            java.util.Iterator<String> keys = one.keys();
+            while (keys.hasNext()) {
+                String id = keys.next();
+                topics.put(id, one.getString(id));
+            }
+        }
+        next.put("topics", topics).put("readmeTopics", cache).put("metadataComplete", complete);
     }
 
     private static void collectTree(String sha, String prefix, int depth, String token, JSONArray result)
@@ -141,7 +194,7 @@ final class GitHubRepository {
         for (int i = 0; i < entries.length(); i++) {
             JSONObject entry = entries.getJSONObject(i);
             String name = entry.getString("path");
-            if ("blob".equals(entry.getString("type")) && depth == 4) {
+            if ("blob".equals(entry.getString("type")) && (depth == 4 || (depth == 3 && name.equals("README.md")))) {
                 result.put(entry.put("path", prefix + name));
             } else if ("tree".equals(entry.getString("type")) && validFolder(depth, name)) {
                 collectTree(entry.getString("sha"), prefix + name + "/", depth + 1, token, result);

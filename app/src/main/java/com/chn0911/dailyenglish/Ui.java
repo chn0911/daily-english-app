@@ -69,8 +69,8 @@ final class Ui {
     static TextView button(Context context, String value, int background, int foreground, Runnable click) {
         TextView view = text(context, value, 14, foreground, true);
         view.setGravity(Gravity.CENTER);
-        view.setMinHeight(dp(context, 48));
-        pad(view, 12, 0, 12, 0);
+        view.setMinHeight(dp(context, 42));
+        pad(view, 10, 0, 10, 0);
         view.setBackground(touch(context, background, 12, 0));
         view.setOnClickListener(ignored -> click.run());
         Accessibility.button(view);
@@ -78,8 +78,8 @@ final class Ui {
     }
 
     static View icon(Context context, String icon, String label, int background, int foreground, Runnable click) {
-        View view = new IconView(context, icon, foreground, 24);
-        view.setLayoutParams(new LinearLayout.LayoutParams(dp(context, 48), dp(context, 48)));
+        View view = new IconView(context, icon, foreground, 22);
+        view.setLayoutParams(new LinearLayout.LayoutParams(dp(context, 44), dp(context, 42)));
         view.setBackground(touch(context, background, 12, 0));
         view.setContentDescription(label);
         if (!label.isEmpty()) view.setTooltipText(label);

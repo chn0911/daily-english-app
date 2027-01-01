@@ -258,11 +258,11 @@ final class OriginalPdfView extends View {
 
     private void layoutPage() {
         if (bitmap == null) return;
-        float gutter = Ui.dp(this, focusMode ? 4 : 10);
+        float gutter = Ui.dp(this, focusMode ? 4 : 2);
         float availableWidth = Math.max(1f, getWidth() - gutter * 2);
         float width = PdfViewport.pageWidth(getWidth(), getHeight(), gutter,
                 (float) bitmap.getHeight() / bitmap.getWidth(),
-                focusMode ? Float.MAX_VALUE : Ui.dp(this, 850),
+                Float.MAX_VALUE,
                 fitPage, zoom);
         float height = width * bitmap.getHeight() / bitmap.getWidth();
         float horizontalRange = Math.max(0, (width - availableWidth) / 2);
