@@ -5,3 +5,7 @@ local.properties
 *.iml
 *.jks
 *.keystore
+
+.buildtools/
+*.p12
+*.apk

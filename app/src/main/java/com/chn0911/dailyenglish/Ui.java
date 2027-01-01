@@ -15,14 +15,15 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 final class Ui {
-    static final int PAPER = 0xfff5f6f2;
+    static final int PAPER = 0xfff4f6fa;
+    static final int NAVY = 0xff192f54;
     static final int WHITE = Color.WHITE;
-    static final int INK = 0xff17233d;
-    static final int MUTED = 0xff526079;
-    static final int OUTLINE = 0xffe0e4eb;
-    static final int BLUE = 0xff2459cc;
-    static final int DEEP = 0xff173c99;
-    static final int WASH = 0xffebf1ff;
+    static final int INK = 0xff18253d;
+    static final int MUTED = 0xff56657b;
+    static final int OUTLINE = 0xffe1e7f0;
+    static final int BLUE = 0xff285dca;
+    static final int DEEP = 0xff173d86;
+    static final int WASH = 0xffedf3ff;
     static final int CANVAS = 0xffdce3ed;
     static final int GREEN = 0xff27624f;
     static final int MINT = 0xffe3f1e9;
@@ -53,13 +54,15 @@ final class Ui {
         view.setText(value);
         view.setTextSize(size);
         view.setTextColor(color);
+        view.setIncludeFontPadding(false);
+        if (android.os.Build.VERSION.SDK_INT >= 28) view.setFallbackLineSpacing(true);
         view.setTypeface(Typeface.create(bold ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
         return view;
     }
 
     static TextView heading(Context context, String value, int size, int color) {
         TextView view = text(context, value, size, color, false);
-        view.setTypeface(Typeface.create("serif", Typeface.BOLD));
+        view.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         return view;
     }
 
@@ -83,6 +86,13 @@ final class Ui {
         view.setOnClickListener(ignored -> click.run());
         Accessibility.button(view);
         return view;
+    }
+
+    static void setIcon(View view, String name) {
+        if (view instanceof IconView) {
+            ((IconView) view).icon = name;
+            view.invalidate();
+        }
     }
 
     static View book(Context context, int color, int size) {
@@ -129,7 +139,7 @@ final class Ui {
     }
 
     private static final class IconView extends View {
-        private final String icon;
+        private String icon;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int size;
         private final Path path = new Path();
@@ -151,6 +161,36 @@ final class Ui {
             canvas.translate((getWidth() - side) / 2, (getHeight() - side) / 2);
             canvas.scale(side / 24, side / 24);
             switch (icon) {
+                case "play": {
+                    line(canvas, 8, 5, 19, 12, 8, 19, 8, 5);
+                    break;
+                }
+                case "pause": {
+                    line(canvas, 9, 5, 9, 19); line(canvas, 15, 5, 15, 19); break;
+                }
+                case "repeat": {
+                    line(canvas, 3, 9, 3, 7, 5, 5, 20, 5);
+                    line(canvas, 17, 2, 20, 5, 17, 8);
+                    line(canvas, 21, 15, 21, 17, 19, 19, 4, 19);
+                    line(canvas, 7, 16, 4, 19, 7, 22); break;
+                }
+                case "star": {
+                    line(canvas, 12, 3, 15, 9, 21, 10, 17, 15, 18, 21, 12, 18, 6, 21, 7, 15, 3, 10, 9, 9, 12, 3); break;
+                }
+                case "bookmark":
+                case "bookmark-fill": {
+                    path.rewind();
+                    path.moveTo(6, 3); path.lineTo(18, 3); path.lineTo(18, 21);
+                    path.lineTo(12, 17); path.lineTo(6, 21); path.close();
+                    if ("bookmark-fill".equals(icon)) paint.setStyle(Paint.Style.FILL);
+                    canvas.drawPath(path, paint); paint.setStyle(Paint.Style.STROKE); break;
+                }
+                case "skip-back": {
+                    line(canvas, 5, 5, 5, 19); line(canvas, 18, 5, 8, 12, 18, 19, 18, 5); break;
+                }
+                case "skip-next": {
+                    line(canvas, 19, 5, 19, 19); line(canvas, 6, 5, 16, 12, 6, 19, 6, 5); break;
+                }
                 case "book": {
                     line(canvas, 3, 5, 8, 5, 12, 7, 16, 5, 21, 5, 21, 19, 16, 19, 12, 21, 8, 19, 3, 19, 3, 5);
                     line(canvas, 12, 7, 12, 21);

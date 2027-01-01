@@ -2,4 +2,5 @@
     <string name="track_playing">Ⅱ  %1$s</string>
     <string name="track_paused">▷  %1$s</string>
     <string name="audio_time">%1$s / %2$s</string>
+    <string name="ab_marks">A %1$s     B %2$s</string>
 </resources>

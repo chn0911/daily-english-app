@@ -15,6 +15,18 @@ import java.nio.charset.StandardCharsets;
 final class StudyDocument {
     private StudyDocument() {}
 
+    static StudyContent read(Context context, File source, Lesson lesson, File script) throws IOException {
+        StudyContent parsed = read(context, source, lesson);
+        if (script != null && script.isFile()) {
+            try {
+                parsed.withDialogueScript(new String(java.nio.file.Files.readAllBytes(script.toPath()), StandardCharsets.UTF_8));
+            } catch (IOException unavailable) {
+                // PDF text is a useful offline fallback if the transcript is not cached.
+            }
+        }
+        return parsed;
+    }
+
     static StudyContent read(Context context, File source, Lesson lesson) throws IOException {
         File directory = new File(context.getCacheDir(), "study-text");
         AtomicFile cached = new AtomicFile(new File(directory, lesson.asset(Lesson.Kind.PDF).sha + ".txt"));

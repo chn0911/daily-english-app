@@ -13,7 +13,10 @@ public final class PdfViewportCheck {
         check(320, 480, 4, A4, Float.MAX_VALUE, true, 2, 624);
         check(320, 380, 4, A4, Float.MAX_VALUE, true, 1, 372 / A4);
         check(1, 1, 4, A4, Float.MAX_VALUE, true, 1, 1);
-        System.out.println("8 PDF viewport checks passed: portrait, landscape, tablet, fit width, zoom, minimum size.");
+        check(360, 420, 10, A4, 850, true, 1, 400 / A4);
+        check(412, 530, 10, A4, 850, true, 1, 510 / A4);
+        check(1024, 500, 10, A4, 850, true, 1, 480 / A4);
+        System.out.println("11 PDF viewport checks passed: portrait, landscape, tablet, fit width, zoom, minimum size.");
     }
 
     private static void check(float w, float h, float gutter, float aspect, float maxWidth,

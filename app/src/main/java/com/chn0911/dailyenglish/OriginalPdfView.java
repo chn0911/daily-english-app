@@ -145,6 +145,11 @@ final class OriginalPdfView extends View {
     }
 
     boolean isFitPage() { return fitPage; }
+    void fitWholePage() {
+        fitPage = true; zoom = 1f;
+        offsetX = offsetY = 0f;
+        layoutPage(); invalidate();
+    }
 
     void toggleFitPage() {
         if (bitmap == null || loading) return;
@@ -258,7 +263,7 @@ final class OriginalPdfView extends View {
         float width = PdfViewport.pageWidth(getWidth(), getHeight(), gutter,
                 (float) bitmap.getHeight() / bitmap.getWidth(),
                 focusMode ? Float.MAX_VALUE : Ui.dp(this, 850),
-                focusMode && fitPage, zoom);
+                fitPage, zoom);
         float height = width * bitmap.getHeight() / bitmap.getWidth();
         float horizontalRange = Math.max(0, (width - availableWidth) / 2);
         offsetX = clamp(offsetX, -horizontalRange, horizontalRange);
