@@ -97,9 +97,14 @@ final class OriginalPdfView extends View {
     private Tool tool = Tool.PEN;
 
     OriginalPdfView(Context context, Lesson lesson, Listener listener) {
+        this(context, lesson, listener, false);
+    }
+
+    OriginalPdfView(Context context, Lesson lesson, Listener listener, boolean vocabulary) {
         super(context);
         this.listener = listener;
-        inkDirectory = new File(context.getFilesDir(), "ink/" + lesson.id);
+        // Wordbook annotations must never overwrite the notes on the original conversation PDF.
+        inkDirectory = new File(context.getFilesDir(), (vocabulary ? "vocabulary-ink/" : "ink/") + lesson.id);
         setBackgroundColor(Ui.CANVAS);
         setContentDescription("영어 학습지. 손가락으로 이동하거나 확대하고 펜으로 필기합니다.");
         scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {

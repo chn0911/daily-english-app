@@ -53,6 +53,12 @@ public final class MainActivity extends Activity {
     private GitHubRepository.Catalog catalog = new GitHubRepository.Catalog(Collections.emptyList(), "", 0);
     private boolean archive;
     private boolean notebook;
+    private boolean vocabularyHome;
+    private boolean returningFromVocabulary;
+    private String notebookQuery = "";
+    private String vocabularyQuery = "";
+    private int vocabularyLimit = 40;
+    private VocabularyProgress vocabularyProgress;
     private String archiveQuery = "";
     private int archiveLimit = 40;
     private FavoriteStore favorites;
@@ -85,6 +91,7 @@ public final class MainActivity extends Activity {
     private int pendingScroll;
     private int homeScroll;
     private ScrollView homeView;
+    private EditText homeSearch;
 
     private Lesson lesson;
     private WorksheetView worksheet;
@@ -168,6 +175,7 @@ public final class MainActivity extends Activity {
         progress = getSharedPreferences("progress", MODE_PRIVATE);
         audio = new StudyAudio(this, this::updateAudio);
         favorites = new FavoriteStore(this);
+        vocabularyProgress = new VocabularyProgress(this);
         ReminderSettings.ensureScheduled(this);
         playerExpanded = progress.getBoolean("player/expanded", true);
         pdfPlayerExpanded = progress.getBoolean("player/pdfExpanded", false);
@@ -175,6 +183,9 @@ public final class MainActivity extends Activity {
         if (state != null) {
             archive = state.getBoolean("archive");
             notebook = state.getBoolean("notebook");
+            vocabularyHome = state.getBoolean("vocabularyHome");
+            notebookQuery = state.getString("notebookQuery", "");
+            vocabularyQuery = state.getString("vocabularyQuery", "");
             restoreDay = state.getInt("day");
             pendingPart = state.getString("part");
             pendingScroll = state.getInt("scroll");
@@ -187,6 +198,11 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
+        if (returningFromVocabulary) {
+            returningFromVocabulary = false;
+            // A vocabulary card may have been saved or marked learned while the Day list was paused.
+            if (lesson == null) showHome();
+        }
         applyStudyWindowMode();
         main.post(ticker);
         main.post(autoSync);
@@ -215,6 +231,9 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putBoolean("archive", archive);
         state.putBoolean("notebook", notebook);
+        state.putBoolean("vocabularyHome", vocabularyHome);
+        state.putString("notebookQuery", notebookQuery);
+        state.putString("vocabularyQuery", vocabularyQuery);
         state.putInt("homeScroll", lesson == null && homeView != null ? homeView.getScrollY() : homeScroll);
         if (lesson != null) {
             state.putInt("day", lesson.number);
@@ -236,12 +255,12 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (lesson != null || archive || notebook) goBack();
+        if (lesson != null || archive || notebook || vocabularyHome) goBack();
         else super.onBackPressed();
     }
 
     private void goBack() {
-        if (lesson == null && (archive || notebook) && getCurrentFocus() instanceof EditText) {
+        if (lesson == null && (archive || notebook || vocabularyHome) && getCurrentFocus() instanceof EditText) {
             View focused = getCurrentFocus();
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(focused.getWindowToken(), 0);
             focused.clearFocus();
@@ -255,7 +274,7 @@ public final class MainActivity extends Activity {
 
     private void updateBack() {
         if (android.os.Build.VERSION.SDK_INT < 33) return;
-        boolean handlesBack = lesson != null || archive || notebook;
+        boolean handlesBack = lesson != null || archive || notebook || vocabularyHome;
         if (handlesBack && backCallback == null) {
             backCallback = this::goBack;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -312,6 +331,9 @@ public final class MainActivity extends Activity {
 
     private void applySync(SyncResult result) {
         syncing = false;
+        boolean wasManual=manualSync;
+        boolean sameContent=sameCatalog(catalog.lessons,result.catalog.lessons);
+        boolean sameStatus=connected==result.connected && java.util.Objects.equals(syncProblem,result.problem);
         lastManualSync = manualSync && result.problem == null;
         manualSync = false;
         catalog = result.catalog;
@@ -327,11 +349,33 @@ public final class MainActivity extends Activity {
                 }
             }
         }
+        // Automatic freshness checks should not destroy a focused search field.
+        // The notebook records are independent of the catalog, so its current list
+        // can remain visible on new Day sync as long as the connection state is unchanged.
+        if (lesson == null && !wasManual && sameStatus && (sameContent || notebook)
+                && homeView!=null && getCurrentFocus() instanceof EditText) return;
         if (lesson == null) showHome();
+    }
+
+    private static boolean sameCatalog(List<Lesson> before,List<Lesson> after) {
+        if(before.size()!=after.size())return false;
+        for(int i=0;i<before.size();i++){
+            Lesson a=before.get(i),b=after.get(i);
+            if(!a.id.equals(b.id)||!a.koreanTitle.equals(b.koreanTitle)||!a.title.equals(b.title))return false;
+            for(Lesson.Kind kind:Lesson.Kind.values()){
+                Lesson.Asset x=a.asset(kind),y=b.asset(kind);
+                if(x==null?y!=null:y==null||!x.sha.equals(y.sha)||x.size!=y.size)return false;
+            }
+        }
+        return true;
     }
 
     private void showHome() {
         if (lesson != null) return;
+        boolean preserveSearchFocus=homeView!=null&&homeSearch!=null&&homeSearch.hasFocus();
+        int selectionStart=preserveSearchFocus?homeSearch.getSelectionStart():0;
+        int selectionEnd=preserveSearchFocus?homeSearch.getSelectionEnd():0;
+        homeSearch=null;
         if (homeView != null) homeScroll = homeView.getScrollY();
         LinearLayout root = root(Ui.PAPER);
         LinearLayout header = Ui.row(this);
@@ -369,11 +413,13 @@ public final class MainActivity extends Activity {
         LinearLayout tabs = Ui.row(this);
         tabs.setBackground(Ui.rounded(this, Ui.WHITE, 16, Ui.OUTLINE));
         Ui.pad(tabs, 4, 4, 4, 4);
-        tabs.addView(homeTab("학습 홈", !archive && !notebook, () -> chooseArchive(false)),
+        tabs.addView(homeTab("학습 홈", !archive && !notebook && !vocabularyHome, () -> chooseArchive(false)),
                 new LinearLayout.LayoutParams(0, -2, 1));
-        tabs.addView(homeTab("전체 교재", archive && !notebook, () -> chooseArchive(true)),
+        tabs.addView(homeTab("전체 교재", archive && !notebook && !vocabularyHome, () -> chooseArchive(true)),
                 new LinearLayout.LayoutParams(0, -2, 1));
-        tabs.addView(homeTab("문장 모음", notebook, this::chooseNotebook),
+        tabs.addView(homeTab("단어장", vocabularyHome, this::chooseVocabularyHome),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        tabs.addView(homeTab("문장·단어", notebook, this::chooseNotebook),
                 new LinearLayout.LayoutParams(0, -2, 1));
         body.addView(tabs);
         showSyncStatus(body);
@@ -381,16 +427,23 @@ public final class MainActivity extends Activity {
 
         List<Lesson> items = catalog.lessons;
         if (notebook) showNotebook(body);
+        else if (vocabularyHome && !items.isEmpty()) showVocabularyHome(body,items);
         else if (items.isEmpty()) showEmpty(body);
         else if (archive) showArchive(body, items, width >= 680);
         else showContinue(body, items);
         ScrollView target = homeView;
+        if(preserveSearchFocus && homeSearch!=null){
+            homeSearch.requestFocus();
+            homeSearch.setSelection(Math.max(0,Math.min(homeSearch.length(),selectionStart)),
+                    Math.max(0,Math.min(homeSearch.length(),selectionEnd)));
+        }
         target.post(() -> target.scrollTo(0, homeScroll));
     }
 
     private void chooseArchive(boolean open) {
         archive = open;
         notebook = false;
+        vocabularyHome = false;
         archiveQuery = "";
         archiveLimit = 40;
         homeScroll = 0;
@@ -407,75 +460,143 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseNotebook() {
-        archive=false; notebook=true; homeScroll=0; homeView=null; showHome();
+        archive=false; notebook=true; vocabularyHome=false; homeScroll=0; homeView=null; showHome();
+    }
+
+    private void chooseVocabularyHome() {
+        archive=false; notebook=false; vocabularyHome=true;
+        homeScroll=0; homeView=null; showHome();
+    }
+
+    private void openVocabulary(Lesson item) { openVocabulary(item, ""); }
+
+    private void openVocabulary(Lesson item, String word) {
+        if (item == null || returningFromVocabulary) return;
+        saveReadingPosition();
+        returningFromVocabulary=true;
+        Intent intent = new Intent(this, VocabularyActivity.class);
+        intent.putExtra(VocabularyActivity.EXTRA_DAY,item.number);
+        intent.putExtra(VocabularyActivity.EXTRA_WORD,word);
+        startActivity(intent);
+    }
+
+    private void showVocabularyHome(LinearLayout body, List<Lesson> items) {
+        int available=0, learned=0;
+        for (Lesson item:items) if(item.hasVocabulary()) {
+            available++; learned+=vocabularyProgress.availableCount(item);
+        }
+        LinearLayout hero=Ui.column(this);
+        GradientDrawable gradient = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{Ui.DEEP,0xff2962d2});
+        gradient.setCornerRadius(dp(20)); hero.setBackground(gradient);
+        Ui.pad(hero,17,14,17,14);
+        hero.addView(Ui.text(this,"VOCABULARY  ·  Day별 실전 어휘",12,0xffdce9ff,true));
+        Ui.gap(hero,5); hero.addView(Ui.heading(this,"나의 단어장",26,Ui.WHITE));
+        Ui.gap(hero,5); hero.addView(Ui.text(this,available+"개 Day · "+(available*20)+"개 어휘 · "+learned+"개 암기",14,Ui.WHITE,true));
+        body.addView(hero); Ui.gap(body,12);
+        EditText search=new EditText(this);
+        homeSearch=search;
+        search.setSingleLine(true);search.setHint("Day 번호 또는 영어·한국어 주제");
+        search.setTextSize(15); search.setTextColor(Ui.INK); search.setHintTextColor(Ui.MUTED);
+        search.setBackground(Ui.rounded(this,Ui.WHITE,14,Ui.OUTLINE)); Ui.pad(search,13,10,13,10);
+        search.setText(vocabularyQuery); search.setSelection(search.length());
+        body.addView(search); Ui.gap(body,10);
+        LinearLayout rows=Ui.column(this);body.addView(rows);
+        Runnable render=()->renderVocabularyRows(rows,items);
+        search.addTextChangedListener(new android.text.TextWatcher(){
+            @Override public void beforeTextChanged(CharSequence a,int b,int c,int d){}
+            @Override public void onTextChanged(CharSequence a,int b,int c,int d){vocabularyQuery=a.toString();vocabularyLimit=40;render.run();}
+            @Override public void afterTextChanged(android.text.Editable a){}
+        });
+        render.run();
+    }
+    private void renderVocabularyRows(LinearLayout rows,List<Lesson> items) {
+        rows.removeAllViews();
+        List<Lesson> matching=new ArrayList<>();
+        for(Lesson item:items) if(item.matchesQuery(vocabularyQuery))matching.add(item);
+        int size=Math.min(vocabularyLimit,matching.size());
+        for(int i=0;i<size;i++) {
+            Lesson item=matching.get(i);
+            boolean available=item.hasVocabulary();
+            int known=vocabularyProgress.availableCount(item);
+            LinearLayout row=Ui.row(this);
+            row.setBackground(Ui.touch(this,known==20?DONE_BG:Ui.WHITE,15,known==20?DONE_EDGE:Ui.OUTLINE));
+            Ui.pad(row,13,10,9,10);
+            LinearLayout details=Ui.column(this);
+            details.addView(Ui.text(this,item.label()+"  ·  "+(available?"20개 어휘":"준비 중"),12,Ui.BLUE,true));
+            Ui.gap(details,4);
+            TextView title=Ui.text(this,item.koreanTitle.isEmpty()?item.title:item.koreanTitle,16,Ui.INK,true);
+            details.addView(title);
+            if(available){Ui.gap(details,5); details.addView(Ui.text(this,known+"/20 암기",12,known==20?Ui.GREEN:Ui.MUTED,true));}
+            row.addView(details,new LinearLayout.LayoutParams(0,-2,1));
+            row.addView(Ui.icon(this,"right","단어장 열기",Ui.WHITE,Ui.BLUE,()->openVocabulary(item)));
+            row.setOnClickListener(v->openVocabulary(item));Ui.Accessibility.button(row);
+            rows.addView(row);Ui.gap(rows,8);
+        }
+        if(matching.isEmpty())rows.addView(Ui.text(this,"검색 결과가 없습니다.",15,Ui.MUTED,false));
+        else if(size<matching.size()) rows.addView(Ui.button(this,"더 보기 ("+(matching.size()-size)+"개)",Ui.WASH,Ui.BLUE,()->{vocabularyLimit+=40;renderVocabularyRows(rows,items);}));
     }
 
     private void showNotebook(LinearLayout body) {
-        List<FavoriteStore.Entry> entries=favorites.list();
-        body.addView(Ui.heading(this,"나의 문장 모음",28,Ui.INK));
+        body.addView(Ui.heading(this,"나의 문장·단어 모음",25,Ui.INK));
         Ui.gap(body,4);
-        body.addView(Ui.text(this,entries.size()+"개의 표현 · 저장한 영어를 언제든 복습",14,Ui.MUTED,false));
-        Ui.gap(body,16);
-        if(entries.isEmpty()) {
-            LinearLayout empty=Ui.column(this);
-            empty.setBackground(Ui.rounded(this,Ui.WHITE,20,Ui.OUTLINE));
-            Ui.pad(empty,20,25,20,25);
-            empty.addView(Ui.text(this,"매일 한 문장씩",20,Ui.INK,true));
-            Ui.gap(empty,6);
-            empty.addView(Ui.text(this,"학습 중 북마크 버튼을 누르면 여기에 영어 문장과 뜻이 모입니다.",15,Ui.MUTED,false));
-            Ui.gap(empty,14);
-            empty.addView(Ui.button(this,"학습으로 돌아가기",Ui.NAVY,Ui.WHITE,()->chooseArchive(false)));
-            body.addView(empty);
-            return;
-        }
+        TextView total=Ui.text(this,"",14,Ui.MUTED,false);
+        body.addView(total); Ui.gap(body,14);
         EditText search=new EditText(this);
+        homeSearch=search;
         search.setSingleLine(true); search.setHint("영어·한국어·Day 검색"); search.setTextSize(15);
         search.setTextColor(Ui.INK); search.setHintTextColor(Ui.MUTED);
         search.setBackground(Ui.rounded(this,Ui.WHITE,14,Ui.OUTLINE));
-        Ui.pad(search,13,10,13,10); body.addView(search);
-        Ui.gap(body,12);
+        Ui.pad(search,13,10,13,10);
+        search.setText(notebookQuery);search.setSelection(search.length());
+        body.addView(search); Ui.gap(body,12);
         LinearLayout list=Ui.column(this); body.addView(list);
-        Consumer<String> render=query->{
-            list.removeAllViews();
-            String q=query.trim().toLowerCase(Locale.ROOT);
-            for(FavoriteStore.Entry entry:favorites.list()){
-                if(!q.isEmpty() && !(entry.english+" "+entry.korean+" Day "+entry.day+" Day "+String.format(Locale.ROOT,"%03d",entry.day)+" "+entry.topic).toLowerCase(Locale.ROOT).contains(q))continue;
-                LinearLayout card=Ui.column(this);
-                card.setBackground(Ui.rounded(this,Ui.WHITE,18,Ui.OUTLINE));
-                Ui.pad(card,16,14,16,13);
-                LinearLayout top=Ui.row(this);
-                top.addView(Ui.text(this,"Day "+String.format(Locale.ROOT,"%03d",entry.day),12,Ui.BLUE,true),new LinearLayout.LayoutParams(0,-2,1));
-                top.addView(Ui.icon(this,"bookmark-fill","문장 모음에서 삭제",Ui.WASH,Ui.BLUE,()->{
-                    favorites.remove(entry.key);
-                    showHome();
-                }));
-                card.addView(top);
-                TextView en=Ui.text(this,entry.english,20,Ui.INK,true);
-                en.setTextLocale(Locale.ENGLISH); en.setTextIsSelectable(true); en.setLineSpacing(dp(3),1f);
-                card.addView(en);
-                Ui.gap(card,7);
-                TextView ko=Ui.text(this,entry.korean,15,Ui.MUTED,false); ko.setLineSpacing(dp(3),1f);card.addView(ko);
-                Ui.gap(card,13);
-                card.addView(Ui.button(this,"원래 교재에서 복습",Ui.WASH,Ui.BLUE,()->openCollected(entry)));
-                list.addView(card); Ui.gap(list,10);
-            }
-            if(list.getChildCount()==0)list.addView(Ui.text(this,"검색 결과가 없습니다.",15,Ui.MUTED,false));
-        };
-        render.accept("");
+        Runnable render=()->renderNotebookList(list,total);
+        render.run();
         search.addTextChangedListener(new android.text.TextWatcher(){
             @Override public void beforeTextChanged(CharSequence a,int b,int c,int d){}
-            @Override public void onTextChanged(CharSequence a,int b,int c,int d){render.accept(a.toString());}
+            @Override public void onTextChanged(CharSequence a,int b,int c,int d){notebookQuery=a.toString();render.run();}
             @Override public void afterTextChanged(android.text.Editable a){}
         });
     }
+    private void renderNotebookList(LinearLayout list, TextView total) {
+        List<FavoriteStore.Entry> entries=favorites.list();
+        total.setText(getString(R.string.notebook_count,entries.size()));
+        list.removeAllViews();
+        String q=notebookQuery.trim().toLowerCase(Locale.ROOT);
+        for(FavoriteStore.Entry entry:entries){
+            if(!q.isEmpty() && !(entry.english+" "+entry.korean+" Day "+entry.day+" Day "+String.format(Locale.ROOT,"%03d",entry.day)+" "+entry.topic).toLowerCase(Locale.ROOT).contains(q))continue;
+            boolean word=Vocabulary.FAVORITE_PART.equals(entry.part);
+            LinearLayout card=Ui.column(this);
+            card.setBackground(Ui.rounded(this,Ui.WHITE,18,Ui.OUTLINE));
+            Ui.pad(card,16,12,16,11);
+            LinearLayout top=Ui.row(this);
+            top.addView(Ui.text(this,"Day "+String.format(Locale.ROOT,"%03d",entry.day)+(word?" · 단어":" · 문장"),12,Ui.BLUE,true),new LinearLayout.LayoutParams(0,-2,1));
+            top.addView(Ui.icon(this,"bookmark-fill","모음에서 삭제",Ui.WASH,Ui.BLUE,()->{
+                favorites.remove(entry.key);
+                // Preserve the active query and search field/focus instead of rebuilding the tab.
+                renderNotebookList(list,total);
+            }));
+            card.addView(top);
+            TextView en=Ui.text(this,entry.english,20,Ui.INK,true);
+            en.setTextLocale(Locale.ENGLISH); en.setTextIsSelectable(true); en.setLineSpacing(dp(3),1f);
+            card.addView(en);Ui.gap(card,7);
+            TextView ko=Ui.text(this,entry.korean,15,Ui.MUTED,false);ko.setLineSpacing(dp(3),1f);card.addView(ko);
+            Ui.gap(card,9);
+            card.addView(Ui.button(this,word?"단어장에서 복습":"원래 교재에서 복습",Ui.WASH,Ui.BLUE,()->openCollected(entry)));
+            list.addView(card); Ui.gap(list,10);
+        }
+        if(list.getChildCount()==0)list.addView(Ui.text(this,entries.isEmpty()?"교재나 단어장에서 북마크를 눌러 함께 모아 보세요.":"검색 결과가 없습니다.",15,Ui.MUTED,false));
+    }
 
     private void openCollected(FavoriteStore.Entry entry) {
-        for(Lesson item:catalog.lessons) if(item.id.equals(entry.lessonId)){
-            openFavorite=entry;
-            openLesson(item,entry.part,0);
+        boolean word=Vocabulary.FAVORITE_PART.equals(entry.part);
+        for(Lesson item:catalog.lessons) if(item.id.equals(entry.lessonId) || word && item.number==entry.day){
+            if(word) openVocabulary(item,entry.number);
+            else {openFavorite=entry; openLesson(item,entry.part,0);}
             return;
         }
-        toast("원래 교재가 아직 동기화되지 않았습니다. 저장한 문장은 계속 볼 수 있어요.");
+        toast("원래 교재가 아직 동기화되지 않았습니다. 저장한 표현은 계속 볼 수 있어요.");
     }
 
     private void showSettings() {
@@ -497,7 +618,7 @@ public final class MainActivity extends Activity {
         menu.addView(Ui.button(this,"모든 학습 완료 표시 초기화",Ui.PAPER,Ui.INK,()->{dialog.dismiss();resetCompletions();}));
         Ui.gap(menu,6);
         menu.addView(Ui.text(this,"완료 표시만 초기화합니다. 필기, 저장한 문장, 입력한 답과 파일은 삭제하지 않습니다.",13,Ui.MUTED,false));
-        Ui.gap(menu,16);menu.addView(Ui.text(this,"데일리 영어  ·  1.3.1",12,Ui.MUTED,true));
+        Ui.gap(menu,16);menu.addView(Ui.text(this,"데일리 영어  ·  1.4.0",12,Ui.MUTED,true));
         dialog.show();
     }
 
@@ -697,8 +818,13 @@ public final class MainActivity extends Activity {
             topic.setTextLocale(Locale.ENGLISH);
             hero.addView(topic);
             Ui.gap(hero, 12);
-            hero.addView(Ui.button(this, started(upcoming) ? upcoming.label() + " 이어서 학습"
-                    : upcoming.label() + " 시작하기", Ui.WHITE, Ui.BLUE, () -> openLesson(upcoming)));
+            LinearLayout actions=Ui.row(this);
+            actions.addView(Ui.button(this, started(upcoming) ? upcoming.label() + " 이어서 학습"
+                    : upcoming.label() + " 시작하기", Ui.WHITE, Ui.BLUE, () -> openLesson(upcoming)),
+                    new LinearLayout.LayoutParams(0,-2,1));
+            Ui.gap(actions,6);
+            actions.addView(Ui.button(this,"단어장",Ui.WASH,Ui.BLUE,()->openVocabulary(upcoming)));
+            hero.addView(actions);
         }
         body.addView(hero);
         Ui.gap(body, 18);
@@ -770,16 +896,27 @@ public final class MainActivity extends Activity {
         top.addView(completion, new LinearLayout.LayoutParams(-2, dp(40)));
         card.addView(top);
         Ui.gap(card, 5);
+        LinearLayout bottom=Ui.row(this);
+        LinearLayout names=Ui.column(this);
         TextView title = Ui.text(this, item.title, 16, Ui.INK, true);
         title.setTextLocale(Locale.ENGLISH);
-        card.addView(title);
+        names.addView(title);
         if (!item.koreanTitle.isEmpty()) {
-            Ui.gap(card, 3);
+            Ui.gap(names, 3);
             TextView korean = Ui.text(this, item.koreanTitle, 13, Ui.MUTED, false);
             korean.setMaxLines(2);
             korean.setEllipsize(TextUtils.TruncateAt.END);
-            card.addView(korean);
+            names.addView(korean);
         }
+        bottom.addView(names,new LinearLayout.LayoutParams(0,-2,1));
+        Ui.gap(bottom,7);
+        int known=vocabularyProgress.availableCount(item);
+        TextView vocab=Ui.button(this,item.hasVocabulary()?"단어장\n"+known+"/20":"단어장",
+                known==20?Ui.MINT:Ui.WASH,known==20?Ui.GREEN:Ui.BLUE,()->openVocabulary(item));
+        vocab.setTextSize(12);Ui.pad(vocab,6,2,6,2);
+        vocab.setContentDescription(item.label()+" 단어장 열기");
+        bottom.addView(vocab,new LinearLayout.LayoutParams(dp(64),dp(48)));
+        card.addView(bottom);
         return card;
     }
 
@@ -789,6 +926,7 @@ public final class MainActivity extends Activity {
         body.addView(heading);
         Ui.gap(body, 8);
         EditText search = new EditText(this);
+        homeSearch=search;
         search.setSingleLine(true);
         search.setHint("Day 번호 또는 영어·한국어 주제");
         search.setTextSize(15);
@@ -842,8 +980,8 @@ public final class MainActivity extends Activity {
         List<Lesson> matches = new ArrayList<>();
         for (Lesson item : items) if (item.matchesQuery(archiveQuery)) matches.add(item);
         int shown = Math.min(archiveLimit, matches.size());
-        count.setText(matches.size() + "개 교재 · Day 번호순" +
-                (shown < matches.size() ? " · " + shown + "개 표시" : ""));
+        count.setText(shown < matches.size() ? getString(R.string.archive_count_visible,matches.size(),shown)
+                : getString(R.string.archive_count,matches.size()));
         if (matches.isEmpty()) {
             rows.addView(Ui.text(this, "검색 결과가 없습니다. Day 번호나 다른 주제를 입력해 보세요.", 15, Ui.MUTED, false));
             return;
@@ -1248,6 +1386,10 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("닫기",null).show());
         title.addView(topic);
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView vocab = Ui.button(this,"단어장",Ui.WHITE,Ui.BLUE,()->openVocabulary(lesson));
+        vocab.setTextSize(12); Ui.pad(vocab,5,0,5,0);
+        top.addView(vocab,new LinearLayout.LayoutParams(-2,dp(42)));
+        Ui.gap(top,3);
         TextView pdfSwitch = Ui.button(this, "원본 PDF", Ui.WASH, Ui.BLUE, () -> switchMode(true));
         pdfSwitch.setSingleLine(true);
         pdfSwitch.setTextSize(12);
@@ -1447,7 +1589,7 @@ public final class MainActivity extends Activity {
     private void showPdfReaderMenu() {
         if (lesson == null || originalPdf == null) return;
         String[] choices = {"단계별 학습", "한 쪽에 맞추기", "너비에 맞추기", "전체화면",
-                completed(lesson) ? "학습 완료 취소" : "학습 완료 표시", "학습 자료"};
+                completed(lesson) ? "학습 완료 취소" : "학습 완료 표시", "단어장", "학습 자료"};
         new AlertDialog.Builder(this).setTitle(lesson.label()+"  ·  "+lesson.title)
                 .setItems(choices,(dialog,index)->{
                     if(index==0) switchMode(false);
@@ -1458,6 +1600,7 @@ public final class MainActivity extends Activity {
                     }
                     else if(index==3) togglePdfFocus();
                     else if(index==4) toggleComplete();
+                    else if(index==5) openVocabulary(lesson);
                     else showStudyActions();
                 }).setNegativeButton("닫기",null).show();
     }
@@ -1886,6 +2029,10 @@ public final class MainActivity extends Activity {
         });
         enable(script, lesson.asset(Lesson.Kind.SCRIPT) != null && !scriptLoading);
         menu.addView(script);
+        Ui.gap(menu,7);
+        menu.addView(Ui.button(this,"단어장 · 20개 실전 어휘",Ui.WASH,Ui.BLUE,()->{
+            dialog.dismiss(); openVocabulary(lesson);
+        }));
         Ui.gap(menu, 7);
         TextView offline = Ui.button(this, offlineLabel(), Ui.WASH, Ui.BLUE, () -> {
             dialog.dismiss();

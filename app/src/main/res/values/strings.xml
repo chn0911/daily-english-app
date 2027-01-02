@@ -3,4 +3,10 @@
     <string name="track_paused">▷  %1$s</string>
     <string name="audio_time">%1$s / %2$s</string>
     <string name="ab_marks">A %1$s     B %2$s</string>
+    <string name="notebook_count">%1$d개의 표현 · 저장한 영어를 언제든 복습</string>
+    <string name="archive_count">%1$d개 교재 · Day 번호순</string>
+    <string name="archive_count_visible">%1$d개 교재 · Day 번호순 · %2$d개 표시</string>
+    <string name="vocabulary_learned">%1$d / 20 암기</string>
+    <string name="vocabulary_pdf_page">%1$s\n%2$d/%3$d쪽</string>
+    <string name="vocabulary_pdf_loading">%1$s\nPDF</string>
 </resources>

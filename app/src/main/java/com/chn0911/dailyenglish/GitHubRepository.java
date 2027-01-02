@@ -30,6 +30,7 @@ final class GitHubRepository {
     static final ExecutorService OFFLINE = Executors.newSingleThreadExecutor();
     static final String TOKEN_URL = "https://github.com/settings/personal-access-tokens/new";
     private static final String API = "https://api.github.com/repos/chn0911/daily-english";
+    private static final int ASSET_SCHEMA = 2;
     private static final int MAX_TREE = 12 * 1024 * 1024;
     private static final long MAX_ASSET = 100L * 1024 * 1024;
     private static final String JSON = "application/vnd.github+json";
@@ -86,7 +87,13 @@ final class GitHubRepository {
     void refresh(boolean force) throws Exception {
         String token = tokens.read();
         if (token.isEmpty()) return;
-        if (!force && System.currentTimeMillis() - current().checkedAt < 15 * 60 * 1000L) return;
+        if (!force && System.currentTimeMillis() - current().checkedAt < 15 * 60 * 1000L) {
+            // v1.3 cached trees excluded JSON. Refresh once after upgrading even within the TTL.
+            try {
+                JSONObject previous = new JSONObject(new String(catalog.readFully(), StandardCharsets.UTF_8));
+                if (previous.optInt("assetSchema") == ASSET_SCHEMA) return;
+            } catch (Exception ignored) { }
+        }
         refresh(token, true);
     }
 
@@ -94,7 +101,7 @@ final class GitHubRepository {
         JSONObject previous;
         try { previous = new JSONObject(new String(catalog.readFully(), StandardCharsets.UTF_8)); }
         catch (Exception missing) { previous = new JSONObject(); }
-        String etag = conditional && previous.optBoolean("metadataComplete") ? previous.optString("etag") : "";
+        String etag = conditional && previous.optInt("assetSchema") == ASSET_SCHEMA && previous.optBoolean("metadataComplete") ? previous.optString("etag") : "";
         HttpsURLConnection request = request("/git/trees/main?recursive=1", token, JSON);
         if (!etag.isEmpty()) request.setRequestProperty("If-None-Match", etag);
         JSONObject next;
@@ -113,13 +120,14 @@ final class GitHubRepository {
                     JSONObject entry = source.getJSONObject(i);
                     String path = entry.getString("path");
                     if ("blob".equals(entry.optString("type")) &&
-                            (path.endsWith(".pdf") || path.endsWith(".mp3") || path.endsWith(".txt"))) {
+                            (path.endsWith(".pdf") || path.endsWith(".mp3") || path.endsWith(".txt") || path.endsWith("_Vocabulary.json"))) {
                         relevant.put(entry);
                     }
                 }
                 Lesson.parse(relevant);
                 next = new JSONObject()
                         .put("tree", relevant)
+                        .put("assetSchema", ASSET_SCHEMA)
                         .put("etag", request.getHeaderField("ETag"));
                 enrichTopics(next, previous, source, token);
             }

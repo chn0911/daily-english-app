@@ -24,7 +24,8 @@ final class Lesson {
 
     enum Kind {
         PDF(".pdf"), DIALOGUE("_Dialogue.mp3"), SHADOW("_Slow_Shadowing.mp3"),
-        SCRIPT("_Dialogue_Script.txt");
+        SCRIPT("_Dialogue_Script.txt"), VOCABULARY_JSON("_Vocabulary.json"),
+        VOCABULARY_PDF("_Vocabulary.pdf"), VOCABULARY_AUDIO("_Vocabulary.mp3");
 
         final String suffix;
 
@@ -68,6 +69,11 @@ final class Lesson {
 
     Asset asset(Kind kind) {
         return assets.get(kind);
+    }
+
+    boolean hasVocabulary() {
+        return asset(Kind.VOCABULARY_JSON) != null && asset(Kind.VOCABULARY_PDF) != null
+                && asset(Kind.VOCABULARY_AUDIO) != null;
     }
 
     static List<Lesson> parse(JSONArray tree) throws JSONException {

@@ -90,8 +90,11 @@ final class Ui {
 
     static void setIcon(View view, String name) {
         if (view instanceof IconView) {
-            ((IconView) view).icon = name;
-            view.invalidate();
+            IconView icon = (IconView)view;
+            if (!name.equals(icon.icon)) {
+                icon.icon = name;
+                view.invalidate();
+            }
         }
     }
 
