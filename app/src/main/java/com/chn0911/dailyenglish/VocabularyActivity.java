@@ -123,24 +123,23 @@ public final class VocabularyActivity extends Activity {
         getWindow().setNavigationBarColor(Build.VERSION.SDK_INT >= 27 ? Color.TRANSPARENT : Ui.DEEP);
         if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
         if (Build.VERSION.SDK_INT >= 30) {
+            // PhoneWindow has no DecorView yet during onCreate. Requesting its
+            // InsetsController before installing the loading view crashes on API 30+.
             getWindow().setDecorFitsSystemWindows(false);
-            if (getWindow().getInsetsController() != null)
-                getWindow().getInsetsController().setSystemBarsAppearance(
-                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
-                                android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
-                                android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
         } else {
             getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                     | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                     | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         }
+        // load() installs the initial content/decor synchronously; only then
+        // configure window appearance and register the back callback.
+        load(false);
+        applyPdfWindowMode();
         if (Build.VERSION.SDK_INT >= 33) {
             backCallback = this::goBack;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
         }
-        load(false);
     }
 
     @Override protected void onResume() {
@@ -185,7 +184,7 @@ public final class VocabularyActivity extends Activity {
     @Override public void onBackPressed() { goBack(); }
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
-        if (focus && pdfImmersive) applyPdfWindowMode();
+        if (focus) applyPdfWindowMode();
     }
     private void goBack() {
         if (pdfImmersive) { setPdfImmersive(false); return; }
@@ -203,12 +202,19 @@ public final class VocabularyActivity extends Activity {
     }
     private void applyPdfWindowMode() {
         if (Build.VERSION.SDK_INT>=30) {
-            android.view.WindowInsetsController controller=getWindow().getInsetsController();
+            // The installed DecorView may exist before it is attached; a null
+            // controller is normal then. Window focus reapplies the appearance.
+            android.view.WindowInsetsController controller=getWindow().getDecorView().getWindowInsetsController();
             if(controller!=null) {
                 if(pdfImmersive) {
                     controller.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                     controller.hide(WindowInsets.Type.systemBars());
-                } else controller.show(WindowInsets.Type.systemBars());
+                } else {
+                    controller.show(WindowInsets.Type.systemBars());
+                }
+                int lightBars=android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(lightBars, lightBars);
             }
         } else {
             int flags=View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN

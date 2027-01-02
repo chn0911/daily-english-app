@@ -48,3 +48,8 @@ JDK 17 및 Android SDK 35, Build Tools 35.0.1:
 - 단어장 검증: VocabularyArchiveCheck는 기존 회화 자산과 단어장 자산 구분, 20개 항목 및 Day/date 검증, 중복·잘못된 음원 경계 거부, 암기 키의 안정성, 실제 단어장 JSON과 MP3 길이를 확인합니다. 실제 기존 GitHub tree를 함께 입력하면 원본 회화 자산 SHA 및 Day ID 보존도 점검합니다. tests/check_vocabulary_audio.py는 실제 MP3를 PCM으로 디코딩하여 단어·예문 경계의 무음 여유를 확인합니다.
 - JVM 테스트: StudyContentCheck, PlaybackRangeCheck, AudioSilenceSyntheticCheck, PdfViewportCheck, CompactPdfViewportCheck, StudyScrollPolicyCheck, ReminderClockCheck. tests/check_audio_timing.py와 tests/check_legacy_audio_count.py는 권한 있는 로컬 자료로 실제 음원 회귀 검사를 실행합니다.
 - 실제 기기 확인: 동일 서명으로 설치 후 기존 필기/완료/답안/오프라인 자료 유지, 대화 대사별 반복 및 느린 쉐도잉 전환, A–B 구간 반복/속도, 정답 펼침, 북마크, 개별 완료 취소·전체 초기화, Day 번호·주제 검색, 오디오 첫 재생 시 화면 위치 유지, 일반 PDF 페이지 맞춤 및 집중 모드 왕복, 학습 알림 실행을 확인합니다. 단어장 발음/예문/반복, 암기 토글·초기화, 북마크/복습, 단어장 PDF 필기와 회화 원본 필기 분리도 실제 기기에서 확인합니다. 화면을 떠나면 음원이 일시정지되므로 잠금 화면 재생 기능과 혼동하지 않습니다.
+
+### v1.4.1 단어장 진입 안정화
+- Android 14의 실제 Activity 수명주기 테스트에서 단어장 초기화 중 DecorView가 없는 상태로 InsetsController를 요청할 때 발생한 NPE를 재현했습니다.
+- 로딩 화면을 먼저 설치한 후 시스템 바 및 뒤로가기 콜백을 설정하고, 창 포커스 복귀 시 시스템 바 상태를 다시 적용합니다.
+- Android 14/15 Robolectric 회귀 테스트는 실제 Day 001 JSON fixture를 사용하여 홈 단어장 탭 → Day 001 클릭 → 카드 화면 표시 → 뜻 가리기 → 돌아가기까지 확인합니다. `./gradlew :app:testDebugUnitTest --tests '*VocabularyLaunchTest'`로 실행할 수 있습니다. 실제 갤럭시 동작 검증은 별도입니다.
